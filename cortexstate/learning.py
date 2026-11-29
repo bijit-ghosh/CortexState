@@ -39,9 +39,13 @@ class LearningLedger:
     trustworthiness of its evaluator and approver identity.
     """
 
-    def __init__(self, memory):
+    def __init__(self, memory, *, separate_duties=False):
         self.memory = memory
         self.clock = memory.clock
+        # When true, the principal that approves a lesson must differ from the
+        # principal that recorded its scorecard. The HTTP layer supplies principals
+        # from authenticated keys; embedded callers opt in by passing their own.
+        self.separate_duties = bool(separate_duties)
         with memory._db() as db:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS learning_experiences (
@@ -57,7 +61,7 @@ class LearningLedger:
                     id TEXT PRIMARY KEY, scope TEXT NOT NULL, category TEXT NOT NULL,
                     content TEXT NOT NULL, status TEXT NOT NULL,
                     memory_id TEXT, approved_by TEXT, created REAL NOT NULL,
-                    updated REAL NOT NULL);
+                    updated REAL NOT NULL, approved_principal TEXT);
                 CREATE INDEX IF NOT EXISTS learning_candidates_by_scope
                     ON learning_candidates(scope,status,created DESC);
                 CREATE TABLE IF NOT EXISTS learning_evidence (
@@ -74,10 +78,18 @@ class LearningLedger:
                     safety_regressions INTEGER NOT NULL, baseline_tokens INTEGER NOT NULL,
                     candidate_tokens INTEGER NOT NULL, baseline_latency_ms REAL NOT NULL,
                     candidate_latency_ms REAL NOT NULL, passed INTEGER NOT NULL,
-                    created REAL NOT NULL);
+                    created REAL NOT NULL, principal TEXT);
                 CREATE INDEX IF NOT EXISTS learning_evaluations_by_candidate
                     ON learning_evaluations(scope,candidate_id,created DESC);
             """)
+            # Databases created by 0.4.0 lack the principal columns.
+            self._ensure_column(db, "learning_candidates", "approved_principal", "TEXT")
+            self._ensure_column(db, "learning_evaluations", "principal", "TEXT")
+
+    @staticmethod
+    def _ensure_column(db, table, column, ddl):
+        if column not in {row[1] for row in db.execute(f"PRAGMA table_info({table})")}:
+            db.execute(f"ALTER TABLE {table} ADD COLUMN {column} {ddl}")
 
     @staticmethod
     def _scope(scope):
@@ -162,7 +174,7 @@ class LearningLedger:
             if len(rows) != len(evidence_ids):
                 raise NotFound("one or more evidence experiences are missing from this exact scope")
             identifier, now = str(uuid.uuid4()), self.clock()
-            db.execute("INSERT INTO learning_candidates VALUES(?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO learning_candidates(id,scope,category,content,status,memory_id,approved_by,created,updated) VALUES(?,?,?,?,?,?,?,?,?)",
                        (identifier, scope_key, category, content, "candidate", None, None, now, now))
             db.executemany("INSERT INTO learning_evidence VALUES(?,?,?)",
                            [(identifier, item, scope_key) for item in evidence_ids])
@@ -190,11 +202,13 @@ class LearningLedger:
                          "candidate_tokens": evaluation["candidate_tokens"],
                          "baseline_latency_ms": evaluation["baseline_latency_ms"],
                          "candidate_latency_ms": evaluation["candidate_latency_ms"],
-                         "passed": bool(evaluation["passed"]), "created_at": evaluation["created"]}
+                         "passed": bool(evaluation["passed"]), "created_at": evaluation["created"],
+                         "principal": evaluation["principal"]}
         return {"id": row["id"], "category": row["category"], "content": row["content"],
                 "status": row["status"], "evidence_ids": [item["experience_id"] for item in evidence],
                 "evaluation": scorecard, "memory_id": row["memory_id"],
-                "approved_by": row["approved_by"], "created_at": row["created"],
+                "approved_by": row["approved_by"], "approved_principal": row["approved_principal"],
+                "created_at": row["created"],
                 "updated_at": row["updated"], "trust": "untrusted_candidate_data"}
 
     def list_candidates(self, *, scope, status=None, limit=100):
@@ -221,9 +235,15 @@ class LearningLedger:
     def evaluate(self, identifier, *, scope, suite, evaluator, total,
                  baseline_passed, candidate_passed, safety_regressions,
                  baseline_tokens, candidate_tokens, baseline_latency_ms,
-                 candidate_latency_ms, heldout):
-        """Record a scorecard; promotion needs a held-out, non-regressing gain."""
+                 candidate_latency_ms, heldout, principal=None):
+        """Record a scorecard; promotion needs a held-out, non-regressing gain.
+
+        `principal` identifies the authenticated caller that recorded the scorecard
+        (the HTTP layer sets it from the API key; callers cannot supply it there).
+        """
         scope_key = self._scope(scope)
+        if principal is not None:
+            string(principal, "principal", 128)
         suite = string(suite, "suite", 128)
         evaluator = string(evaluator, "evaluator", 128)
         integer(total, "total", 1, 100000)
@@ -260,18 +280,25 @@ class LearningLedger:
                                         (scope_key, identifier)).fetchone()[0]
             if evidence_count == 0:
                 raise Conflict("candidate has no retained evidence")
-            db.execute("INSERT INTO learning_evaluations VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            db.execute("INSERT INTO learning_evaluations(id,candidate_id,scope,suite,evaluator,heldout,total,baseline_passed,candidate_passed,safety_regressions,baseline_tokens,candidate_tokens,baseline_latency_ms,candidate_latency_ms,passed,created,principal) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
                        (evaluation_id, identifier, scope_key, suite, evaluator, 1, total,
                         baseline_passed, candidate_passed, safety_regressions,
                         baseline_tokens, candidate_tokens, float(baseline_latency_ms),
-                        float(candidate_latency_ms), int(passed), now))
+                        float(candidate_latency_ms), int(passed), now, principal))
             db.execute("UPDATE learning_candidates SET status=?,updated=? WHERE scope=? AND id=?",
                        ("evaluated" if passed else "needs_revision", now, scope_key, identifier))
         return self.get_candidate(identifier, scope=scope)
 
-    def promote(self, identifier, *, scope, approved_by):
-        """Promote only after a passing held-out scorecard and explicit approval."""
+    def promote(self, identifier, *, scope, approved_by, principal=None):
+        """Promote only after a passing held-out scorecard and explicit approval.
+
+        With `separate_duties`, the authenticated `principal` must differ from the
+        one that recorded the scorecard, so no single credential can both
+        self-attest an evaluation and approve it.
+        """
         approved_by = string(approved_by, "approved_by", 256)
+        if principal is not None:
+            string(principal, "principal", 128)
         scope_key = self._scope(scope)
         with self.memory._db() as db:
             db.execute("BEGIN IMMEDIATE")
@@ -291,11 +318,16 @@ class LearningLedger:
                 raise Conflict("candidate has no retained evidence")
             if row["status"] not in ("evaluated", "promoting"):
                 raise Conflict("candidate is not eligible for promotion")
+            if self.separate_duties:
+                if principal is None or evaluation["principal"] is None:
+                    raise Conflict("separation of duties needs authenticated principals on the scorecard and the approval")
+                if principal == evaluation["principal"]:
+                    raise Conflict("the approver must differ from the principal that recorded the scorecard")
             if row["status"] != "promoting":
-                db.execute("UPDATE learning_candidates SET status='promoting',approved_by=?,updated=? WHERE scope=? AND id=?",
-                           (approved_by, self.clock(), scope_key, identifier))
+                db.execute("UPDATE learning_candidates SET status='promoting',approved_by=?,approved_principal=?,updated=? WHERE scope=? AND id=?",
+                           (approved_by, principal, self.clock(), scope_key, identifier))
         try:
-            record = self.memory.add(
+            record = self.memory._add_lesson(
                 row["content"], scope=scope,
                 metadata={"kind": row["category"], "learning_candidate_id": identifier,
                           "experience_ids": [item["experience_id"] for item in evidence],
@@ -309,8 +341,8 @@ class LearningLedger:
             raise
         with self.memory._db() as db:
             db.execute("BEGIN IMMEDIATE")
-            db.execute("UPDATE learning_candidates SET status='promoted',memory_id=?,approved_by=?,updated=? WHERE scope=? AND id=? AND status='promoting'",
-                       (record["id"], approved_by, self.clock(), scope_key, identifier))
+            db.execute("UPDATE learning_candidates SET status='promoted',memory_id=?,approved_by=?,approved_principal=?,updated=? WHERE scope=? AND id=? AND status='promoting'",
+                       (record["id"], approved_by, principal, self.clock(), scope_key, identifier))
         return self.get_candidate(identifier, scope=scope)
 
     def reject(self, identifier, *, scope, reason):
@@ -323,13 +355,16 @@ class LearningLedger:
             if row is None:
                 raise NotFound("learning candidate not found")
             if row["status"] in ("promoting", "promoted"):
-                raise Conflict("promoted candidate must be removed through memory deletion")
+                raise Conflict("a promoted lesson is retired with rollback, which also reconciles a memory that was already deleted")
             db.execute("UPDATE learning_candidates SET status='rejected',approved_by=?,updated=? WHERE scope=? AND id=?",
                        (reason, self.clock(), scope_key, identifier))
         return self.get_candidate(identifier, scope=scope)
 
     def rollback(self, identifier, *, scope, expected_revision):
-        """Remove a promoted lesson with revision protection; retain its scorecard."""
+        """Remove a promoted lesson with revision protection; retain its scorecard.
+
+        Safe to repeat: an already-deleted memory is reconciled, not an error.
+        """
         scope_key = self._scope(scope)
         with self.memory._db() as db:
             row = db.execute("SELECT status,memory_id FROM learning_candidates WHERE scope=? AND id=?",
@@ -338,7 +373,13 @@ class LearningLedger:
             raise NotFound("learning candidate not found")
         if row["status"] != "promoted" or not row["memory_id"]:
             raise Conflict("only a promoted lesson can be rolled back")
-        self.memory.delete(row["memory_id"], scope=scope, expected_revision=expected_revision)
+        try:
+            self.memory.delete(row["memory_id"], scope=scope, expected_revision=expected_revision)
+        except NotFound:
+            # The memory is already gone (deleted through the memory API, or a
+            # previous rollback stopped before recording its status): finish the
+            # bookkeeping instead of leaving the candidate promoted forever.
+            pass
         with self.memory._db() as db:
             db.execute("BEGIN IMMEDIATE")
             db.execute("UPDATE learning_candidates SET status='rolled_back',memory_id=NULL,updated=? WHERE scope=? AND id=? AND status='promoted'",

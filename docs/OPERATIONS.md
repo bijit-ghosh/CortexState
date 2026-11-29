@@ -10,6 +10,8 @@ The Docker recipe runs as a non-root user and Compose binds only to loopback. Us
 
 Generate random keys with at least 32 ASCII characters and map them to tenant IDs in `CORTEXSTATE_KEYS`. The server rejects a missing mapping. Supply credentials through your secret manager or environment, not committed files. Rotation requires replacing the mapping and restarting the process. Keep the old and new key together during a deliberate overlap window if needed, then remove the old one. Keys authorize every user in their tenant.
 
+A key can also carry roles (`{"tenant": "acme", "roles": ["evaluator"]}`; see the [API key roles](API.md#key-roles)). For anything beyond local development, issue one key to the service that records scorecards (`evaluator`), another to the people or service that approve lessons (`approver`), and a third to the application (`memory`, `learning`), then start with `--separate-duties`. The `serve` command warns on startup when a key can both evaluate and approve. Learning tables gain their new principal columns automatically the first time an existing database is opened; take a backup before upgrading.
+
 ## Persistence, backup, restore
 
 Use a dedicated database file on persistent local storage. Each operation opens and closes its connection; writes are serialized by SQLite with a bounded 10-second busy wait. Do not use `:memory:` or a shared network filesystem. Schema version migrations are not supplied in this release.
@@ -42,4 +44,4 @@ Expiry hides live facts but does not immediately remove their history. Schedule 
 | Database locked | Slow embedder or concurrent writes; investigate before increasing timeouts |
 | Empty context | Facts may exceed the character budget; increase budget deliberately |
 
-No prompt/credential/access URL logging is enabled by default. The health endpoint is liveness only; a deployment should add a non-sensitive readiness probe and external metrics before relying on it operationally.
+No prompt/credential/access URL logging is enabled by default. `GET /health` is liveness only. `GET /ready` opens the database and returns 503 if it cannot, which suits a container or load-balancer probe; add external metrics before relying on either operationally.

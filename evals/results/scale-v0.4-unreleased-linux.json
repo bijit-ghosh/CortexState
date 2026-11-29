@@ -1,0 +1,29 @@
+{
+  "status": "measured",
+  "evaluated_at_utc": "2026-11-29T16:09:24.377416+00:00",
+  "python": "3.12.3",
+  "platform": "Linux",
+  "native_ranker_loaded": false,
+  "repeats": 5,
+  "results": [
+    {
+      "facts": 1000,
+      "adds_per_second": 700.5409104746248,
+      "overlap_p50_ms": 7.226170999956594,
+      "bm25_p50_ms": 9.234963999972479
+    },
+    {
+      "facts": 5000,
+      "adds_per_second": 705.9470870848036,
+      "overlap_p50_ms": 27.43909700001268,
+      "bm25_p50_ms": 35.83803800000851
+    },
+    {
+      "facts": 20000,
+      "adds_per_second": 690.5924530957576,
+      "overlap_p50_ms": 175.55757599996014,
+      "bm25_p50_ms": 158.65104400000973
+    }
+  ],
+  "limitations": "Single machine and run; synthetic lexical data; one scope; machine-specific timings."
+}

@@ -1,6 +1,7 @@
 import argparse
 import json
 import os
+import sys
 from .memory import Memory, Scope
 
 
@@ -11,6 +12,9 @@ def main():
     serve = sub.add_parser("serve")
     serve.add_argument("--host", default="127.0.0.1")
     serve.add_argument("--port", type=int, default=8787)
+    serve.add_argument("--separate-duties", action="store_true",
+                       help="Require a different key to approve a lesson than the one that recorded its scorecard "
+                            "(also enabled by CORTEXSTATE_SEPARATE_DUTIES=1)")
     demo = sub.add_parser('demo', help='Start a disposable dashboard with sample memories')
     demo.add_argument('--port', type=int, default=8787)
     for command in ("add", "search", "list", "context", "purge-expired"):
@@ -52,7 +56,16 @@ def main():
     if args.command == "serve":
         from .server import make_server
         credentials = json.loads(os.environ.get("CORTEXSTATE_KEYS", "{}"))
-        with make_server(memory, credentials, args.host, args.port, model=model) as server:
+        separate = args.separate_duties or os.environ.get("CORTEXSTATE_SEPARATE_DUTIES") == "1"
+        if not separate:
+            from .server import self_approving_keys
+            broad = self_approving_keys(credentials)
+            if broad:
+                print("Warning: " + ", ".join(broad) + " can both record scorecards and approve lessons, "
+                      "so one credential can self-approve. Use role-scoped keys with --separate-duties "
+                      "for anything beyond local development.", file=sys.stderr, flush=True)
+        with make_server(memory, credentials, args.host, args.port, model=model,
+                         separate_duties=separate) as server:
             print(f"CortexState listening on {args.host}:{server.server_port}", flush=True)
             try:
                 server.serve_forever()

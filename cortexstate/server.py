@@ -1,4 +1,5 @@
 """Small authenticated HTTP adapter for local/private deployments."""
+import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -12,22 +13,69 @@ from .learning import LearningLedger
 
 log = logging.getLogger("cortexstate")
 
+# A key's roles limit which routes it can call. A plain "key": "tenant" entry keeps
+# the original behaviour (every role); give separate keys narrower roles so the
+# service that records scorecards cannot also approve them.
+ROLES = frozenset({"memory", "learning", "evaluator", "approver"})
+LEARNING_ROLES = {"/v1/learning/evaluate": "evaluator", "/v1/learning/promote": "approver",
+                  "/v1/learning/reject": "approver", "/v1/learning/rollback": "approver",
+                  "/v1/learning/delete-experience": "approver"}
 
-def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None):
-    """credentials maps secret -> tenant. Provision secrets outside this process.
+
+def required_role(path):
+    """Role needed for a route, or None when the route does not exist."""
+    if path.startswith("/v1/memories/"):
+        return "memory"
+    if path.startswith("/v1/learning/"):
+        return LEARNING_ROLES.get(path, "learning")
+    return None
+
+
+def _credential(key, entry):
+    """Normalize one credentials entry to (tenant, roles, principal)."""
+    string(key, "API key", 512)
+    if len(key) < 32 or not key.isascii():
+        raise ValueError("API keys must be ASCII and at least 32 characters")
+    if isinstance(entry, str):
+        tenant, roles = entry, set(ROLES)
+    elif isinstance(entry, dict) and "tenant" in entry and set(entry) <= {"tenant", "roles"}:
+        tenant, roles = entry["tenant"], entry.get("roles", sorted(ROLES))
+        if (not isinstance(roles, (list, tuple)) or not roles or
+                any(role not in ROLES for role in roles)):
+            raise ValueError("roles must be a nonempty list drawn from: " + ", ".join(sorted(ROLES)))
+        roles = set(roles)
+    else:
+        raise ValueError('each key maps to a tenant string or {"tenant": ..., "roles": [...]}')
+    string(tenant, "tenant")
+    # The principal names the key in audit fields without revealing it.
+    principal = "key:" + hashlib.sha256(key.encode()).hexdigest()[:12]
+    return tenant, frozenset(roles), principal
+
+
+def self_approving_keys(credentials):
+    """Principals of keys that can both record a scorecard and approve a lesson."""
+    broad = []
+    for key, entry in credentials.items():
+        _, roles, principal = _credential(key, entry)
+        if {"evaluator", "approver"} <= roles:
+            broad.append(principal)
+    return broad
+
+
+def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
+                separate_duties=False):
+    """credentials maps secret -> tenant, or secret -> {"tenant": ..., "roles": [...]}.
+
+    Provision secrets outside this process. With separate_duties=True a lesson can
+    only be promoted by a key other than the one that recorded its scorecard.
 
     Keys confer access to every user in their tenant: this API is for trusted
     backend services and the trusted operator console, not end-user clients.
     """
     if not isinstance(credentials, dict) or not credentials:
         raise ValueError("at least one API key is required")
-    for key, tenant in credentials.items():
-        string(key, "API key", 512)
-        if len(key) < 32 or not key.isascii():
-            raise ValueError("API keys must be ASCII and at least 32 characters")
-        string(tenant, "tenant")
-    credentials = dict(credentials)
-    learning = LearningLedger(memory)
+    credentials = {key: _credential(key, entry) for key, entry in credentials.items()}
+    learning = LearningLedger(memory, separate_duties=separate_duties)
 
     class BoundedThreadingHTTPServer(ThreadingHTTPServer):
         # Bounded concurrency prevents untrusted connection floods exhausting threads.
@@ -95,6 +143,15 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None)
                 self.wfile.write(body)
             elif self.path == "/health":
                 self.reply(200, {"service": "cortexstate", "status": "alive"})
+            elif self.path == "/ready":
+                # Readiness exercises the store without touching tenant data.
+                try:
+                    with memory._db() as db:
+                        db.execute("SELECT 1").fetchone()
+                except Exception:
+                    self.reply(503, {"service": "cortexstate", "status": "unavailable"})
+                else:
+                    self.reply(200, {"service": "cortexstate", "status": "ready"})
             else:
                 self.reply(404, {"error": "not_found"})
 
@@ -102,12 +159,13 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None)
             try:
                 authorization = self.headers.get("Authorization", "")
                 candidate = authorization[7:] if authorization.startswith("Bearer ") else ""
-                tenant = None
+                match = None
                 for key, value in credentials.items():
                     if hmac.compare_digest(candidate.encode(), key.encode()):
-                        tenant = value
-                if tenant is None:
+                        match = value
+                if match is None:
                     return self.reply(401, {"error": "unauthorized"})
+                tenant, roles, principal = match
                 if self.headers.get("Transfer-Encoding"):
                     return self.reply(400, {"error": "chunked bodies are unsupported"})
                 lengths = self.headers.get_all("Content-Length", [])
@@ -133,6 +191,9 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None)
                 path = urlsplit(self.path)
                 if path.query or path.fragment:
                     raise ValueError("query strings are not supported")
+                needed = required_role(path.path)
+                if needed is not None and needed not in roles:
+                    return self.reply(403, {"error": "forbidden", "detail": f"this key lacks the {needed} role"})
                 routes = {"/v1/memories/add": memory.add, "/v1/memories/get": memory.get,
                           "/v1/memories/list": memory.list, "/v1/memories/search": memory.search,
                           "/v1/memories/update": memory.update, "/v1/memories/delete": memory.delete,
@@ -166,14 +227,19 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None)
                     return self.reply(200, {'result': result})
                 if path.path not in routes:
                     return self.reply(404, {"error": "not_found"})
+                if path.path in ("/v1/learning/evaluate", "/v1/learning/promote"):
+                    # Identity comes from the authenticated key, never from the body.
+                    if "principal" in payload:
+                        raise ValueError("principal is assigned by the API key")
+                    payload["principal"] = principal
                 result = routes[path.path](scope=scope, **payload)
                 if path.path.endswith('/stats'):
                     result['generation_available'] = bool(model and model.generation_model)
                 self.reply(200, {"result": result})
             except Conflict as exc:
                 self.reply(409, {"error": str(exc)})
-            except NotFound:
-                self.reply(404, {"error": "memory not found"})
+            except NotFound as exc:
+                self.reply(404, {"error": str(exc) or "not found"})
             except (ValueError, TypeError, OverflowError, RecursionError) as exc:
                 self.reply(400, {"error": "invalid_request", "detail": str(exc)[:300]})
             except (TimeoutError, ConnectionError):

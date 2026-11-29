@@ -29,6 +29,11 @@ class NotFound(Exception):
     """No visible memory exists in this exact scope."""
 
 
+# Written only by the learning ledger when it promotes a reviewed lesson. Callers
+# cannot set them, so their presence proves the record came through the gate.
+RESERVED_METADATA = frozenset({"learning_candidate_id", "evaluation_id"})
+
+
 def string(value, name, maximum=256):
     if not isinstance(value, str) or not value.strip() or len(value) > maximum:
         raise ValueError(f"{name} must be a nonempty string of at most {maximum} characters")
@@ -72,6 +77,9 @@ class Memory:
         if (embedder is None) != (embedding_id is None):
             raise ValueError("embedder and embedding_id must be supplied together")
         self.path, self.embedder, self.clock = str(path), embedder, clock
+        # (id, revision) -> token list. Any text change bumps the revision, so an entry
+        # can never describe stale text; the cache is bounded and simply restarts when full.
+        self._token_cache = {}
         if self.path == ":memory:":
             raise ValueError("Use a file path; each operation uses its own connection")
         self.embedding_id = string(embedding_id, "embedding_id") if embedder else "none"
@@ -114,6 +122,15 @@ class Memory:
         finally:
             db.close()
 
+    def _tokens_for(self, row):
+        key = (row["id"], row["revision"])
+        document = self._token_cache.get(key)
+        if document is None:
+            if len(self._token_cache) >= 200_000:
+                self._token_cache = {}
+            document = self._token_cache[key] = tokens(row["text"])
+        return document
+
     def _vector(self, text):
         if self.embedder is None:
             return None
@@ -149,8 +166,10 @@ class Memory:
                 raise ValueError("embedding dimension mismatch")
 
     @staticmethod
-    def _record(row):
-        return {"id": row["id"], "text": row["text"], "metadata": json.loads(row["metadata"]),
+    def _record(row, metadata=None):
+        if metadata is None:
+            metadata = json.loads(row["metadata"])
+        return {"id": row["id"], "text": row["text"], "metadata": metadata,
                 "revision": row["revision"], "created_at": row["created"],
                 "updated_at": row["updated"], "expires_at": row["expires"]}
 
@@ -158,7 +177,21 @@ class Memory:
         db.execute("INSERT INTO events(id,scope,revision,action,at,snapshot) VALUES(?,?,?,?,?,?)",
                    (record["id"], scope.key(), record["revision"], action, self.clock(), json.dumps(record)))
 
+    @staticmethod
+    def _reject_reserved(metadata):
+        if isinstance(metadata, dict) and RESERVED_METADATA & metadata.keys():
+            raise ValueError("metadata keys " + ", ".join(sorted(RESERVED_METADATA)) +
+                             " are reserved for promoted learning lessons")
+
     def add(self, text, *, scope, metadata=None, ttl_seconds=None, idempotency_key=None):
+        self._reject_reserved(metadata)
+        return self._add(text, scope, metadata, ttl_seconds, idempotency_key)
+
+    def _add_lesson(self, text, *, scope, metadata, idempotency_key):
+        """Ledger-only path: the one writer allowed to set reserved provenance keys."""
+        return self._add(text, scope, metadata, None, idempotency_key)
+
+    def _add(self, text, scope, metadata, ttl_seconds, idempotency_key):
         text = string(text, "text", 32768)
         meta = self._metadata(metadata)
         if ttl_seconds is not None:
@@ -214,11 +247,14 @@ class Memory:
     def update(self, identifier, text, *, scope, expected_revision, metadata=None):
         string(text, "text", 32768)
         integer(expected_revision, "expected_revision", 1, 2147483647)
+        self._reject_reserved(metadata)
         meta = self._metadata(metadata) if metadata is not None else None
         vector = self._vector(text)
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             old = self._visible(db, identifier, scope)
+            if "learning_candidate_id" in json.loads(old["metadata"]):
+                raise Conflict("promoted lessons are read-only; roll the lesson back and propose a revised one")
             if old["revision"] != expected_revision:
                 raise Conflict("stale revision; fetch the latest memory before editing")
             self._dimensions(db, vector)
@@ -288,20 +324,23 @@ class Memory:
         with self._db() as db:
             rows = db.execute("SELECT * FROM memories WHERE scope=? AND (expires IS NULL OR expires>?)",
                               (scope.key(), self.clock())).fetchall()
-        rows = [row for row in rows if all(k in json.loads(row["metadata"]) and json.loads(row["metadata"])[k] == v for k, v in filters.items())]
-        documents = [tokens(row["text"]) for row in rows]
+        if filters:
+            kept = []
+            for row in rows:
+                meta = json.loads(row["metadata"])
+                if all(k in meta and meta[k] == v for k, v in filters.items()):
+                    kept.append(row)
+            rows = kept
+        documents = [self._tokens_for(row) for row in rows]
+        word_sets = [set(document) for document in documents]
         avg_length = sum(map(len, documents)) / max(1, len(documents))
-        frequencies = {word: sum(word in doc for doc in documents) for word in query_tokens}
+        frequencies = {word: sum(word in words for words in word_sets) for word in query_tokens}
         rust_scores = None
         if ranking == "bm25" and _rust_rank is not None:
             rust_scores = iter(_rust_rank.bm25_batch(
                 sorted(query_tokens), documents, len(rows), frequencies, avg_length))
         scored = []
-        for row, document in zip(rows, documents):
-            record = self._record(row)
-            if any(k not in record["metadata"] or record["metadata"][k] != v for k, v in filters.items()):
-                continue
-            words = set(tokens(row["text"]))
+        for row, document, words in zip(rows, documents, word_sets):
             lexical = len(query_tokens & words) / max(1, len(query_tokens))
             if ranking == "bm25":
                 if rust_scores is not None:
@@ -317,7 +356,8 @@ class Memory:
                 semantic = max(0.0, sum(a*b for a, b in zip(stored, vector)))
             score = ((1-semantic_weight)*lexical + semantic_weight*semantic) if vector else lexical
             if score > 0:
-                scored.append({**record, "score": score, "signals": {"lexical": lexical, "semantic": semantic}})
+                scored.append({**self._record(row), "score": score,
+                               "signals": {"lexical": lexical, "semantic": semantic}})
         return sorted(scored, key=lambda r: (-r["score"], -r["updated_at"], r["id"]))[:limit]
 
     def context(self, query, *, scope, max_chars=4000, limit=20, metadata=None):

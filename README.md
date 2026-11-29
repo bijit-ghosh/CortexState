@@ -168,7 +168,7 @@ client.call("add", scope={"user": "alice"}, text="Alice prefers tea")
 print(client.call("search", scope={"user": "alice"}, query="tea"))
 ```
 
-Set `CORTEXSTATE_API_KEY` in your client process to the generated secret used in the server's mapping. The API assigns the tenant; clients must not supply it. Keys authorize all users within that tenant, so use a trusted backend and enforce end-user authorization there.
+Set `CORTEXSTATE_API_KEY` in your client process to the generated secret used in the server's mapping. The API assigns the tenant; clients must not supply it. Keys authorize all users within that tenant, so use a trusted backend and enforce end-user authorization there. A key can also carry roles (`{"tenant": ..., "roles": ["evaluator"]}`) so the credential that records learning scorecards differs from the one that approves lessons; see [Operations](docs/OPERATIONS.md#credentials).
 
 JavaScript (Node.js 20+; source import, not a published npm package):
 

@@ -1,0 +1,85 @@
+{
+  "status": "measured",
+  "evaluated_at_utc": "2026-11-29T16:10:29.782032+00:00",
+  "python": "3.12.3",
+  "platform": "Linux",
+  "dataset": "public synthetic development fixture",
+  "memory_count": 8,
+  "cases": [
+    {
+      "query": "coffee lunch",
+      "expected": "drink",
+      "actual": "drink",
+      "passed": true
+    },
+    {
+      "query": "vim editor",
+      "expected": "editor",
+      "actual": "editor",
+      "passed": true
+    },
+    {
+      "query": "vegetarian meals",
+      "expected": "diet",
+      "actual": "diet",
+      "passed": true
+    },
+    {
+      "query": "Berlin December",
+      "expected": "travel",
+      "actual": "travel",
+      "passed": true
+    },
+    {
+      "query": "Python services",
+      "expected": "language",
+      "actual": "language",
+      "passed": true
+    },
+    {
+      "query": "dark mode",
+      "expected": "theme",
+      "actual": "theme",
+      "passed": true
+    },
+    {
+      "query": "meetings Tuesday",
+      "expected": "meeting",
+      "actual": "meeting",
+      "passed": true
+    },
+    {
+      "query": "cat Luna",
+      "expected": "pet",
+      "actual": "pet",
+      "passed": true
+    },
+    {
+      "query": "astronaut telescope",
+      "expected": null,
+      "actual": null,
+      "passed": true
+    }
+  ],
+  "passed": 9,
+  "total": 9,
+  "tenant_isolation_passed": true,
+  "retrieval_p50_ms": 0.3964119999864124,
+  "retrieval_max_ms": 0.6243539999104541,
+  "model_calls": 0,
+  "model_tokens": 0,
+  "limitations": "Single run, tiny lexical fixture, no held-out data or model comparison; timing is machine-specific.",
+  "sha256": {
+    "cortexstate/__init__.py": "fde76e526b207176f8f0414ea5eed290e05e41021f51827055c7d82b6656e8a9",
+    "cortexstate/__main__.py": "cf7390a2508a0fcad4777a4a629fc5212ab655cb45845975995f835676a834e3",
+    "cortexstate/cli.py": "6e8a9e0313a8a000fa9b6749b0b1b7b1d470cd52751fb8ef84efb4aa859f905c",
+    "cortexstate/client.py": "600046efc4e8c2dcf1f4ba5b69fffa63524bae034171977fef9469325aa06d9c",
+    "cortexstate/extraction.py": "a59cb83245dbeef8ac7da1ae8282ebd7481733a34aa7f80ec7d84a00f221c968",
+    "cortexstate/learning.py": "4699c0e7315b8df8d799f1824ceb39ca67ef18e37dd6b65becbfe531a4d81f51",
+    "cortexstate/memory.py": "b899e98f17a4c6dfafb50069a006da9f7e6f2cca21bd74aabcdfb8eda7a5daf8",
+    "cortexstate/providers.py": "21c0bb9067bc6a3f5a0c5411f5645e7fc16fde4342ed7680e311e33e57849b6a",
+    "cortexstate/server.py": "19b2deb28854053208deb9e6517e8f5da6a109242920516f2b6c7e5df6ba935b",
+    "evals/cases.json": "937beab3e4d5ad7c1b40a8c8a4f4ad640002108c9287cd33b80f4b859da054cb",
+    "evals/run.py": "a4c760ddf681559f1fc516a42a2c302a75fed3afce26c9356084047f1fe011ba"
+  }
+}

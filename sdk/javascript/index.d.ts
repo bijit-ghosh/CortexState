@@ -11,8 +11,8 @@ export interface ContextResult { data: string; characters: number; memory_ids: s
 export interface Stats { total: number; live: number; expired: number; revision_events: number; last_updated_at: number | null; embedding_id: string }
 export type LearningOutcome = 'success' | 'failure' | 'correction' | 'blocked' | 'unsafe';
 export interface Experience { id: string; task: string; outcome: LearningOutcome; summary: string; source: Record<string, unknown>; measures: Record<string, unknown>; created_at: number; trust: 'untrusted_experience_data' }
-export interface LearningEvaluation { id: string; suite: string; evaluator: string; heldout: boolean; total: number; baseline_passed: number; candidate_passed: number; safety_regressions: number; baseline_tokens: number; candidate_tokens: number; baseline_latency_ms: number; candidate_latency_ms: number; passed: boolean; created_at: number }
-export interface LearningCandidate { id: string; category: string; content: string; status: string; evidence_ids: string[]; evaluation: LearningEvaluation | null; memory_id: string | null; approved_by: string | null; created_at: number; updated_at: number; trust: 'untrusted_candidate_data' }
+export interface LearningEvaluation { id: string; suite: string; evaluator: string; heldout: boolean; total: number; baseline_passed: number; candidate_passed: number; safety_regressions: number; baseline_tokens: number; candidate_tokens: number; baseline_latency_ms: number; candidate_latency_ms: number; passed: boolean; created_at: number; principal: string | null }
+export interface LearningCandidate { id: string; category: string; content: string; status: string; evidence_ids: string[]; evaluation: LearningEvaluation | null; memory_id: string | null; approved_by: string | null; approved_principal: string | null; created_at: number; updated_at: number; trust: 'untrusted_candidate_data' }
 export class CortexState {
   constructor(options: {url?: string; apiKey: string; timeoutMs?: number});
   call(operation: string, options: Scoped & Record<string, unknown>): Promise<unknown>;

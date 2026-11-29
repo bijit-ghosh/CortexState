@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- Fix: a promoted lesson could be edited through the ordinary memory update call while keeping its `evaluation_id` provenance. Promoted lessons are now read-only, and the provenance keys `learning_candidate_id` and `evaluation_id` can only be written by the ledger.
+- Fix: deleting a promoted memory through the memory API left its candidate `promoted` with no way to roll it back. `rollback` now reconciles an already-deleted memory, and repeating a half-finished rollback completes it.
+- Add role-scoped API keys (`memory`, `learning`, `evaluator`, `approver`), server-assigned principals on scorecards and approvals, an opt-in separation-of-duties rule (`--separate-duties`), and a startup warning for keys that can self-approve. Existing string keys keep every role. Existing 0.4.0 databases gain two nullable columns automatically.
+- Add `GET /ready`, which opens the store, and make learning-route 404 messages name the missing object.
+- Speed up retrieval with a bounded token cache and lazy metadata decoding; measured results and the reproducible `evals.scale` probe are in `evals/README.md`. Search still scans the whole scope.
+- Add 72 tests: ledger gate, promotion, rollback, erasure, and migration; HTTP roles and principals; RL reward helpers; cache invalidation.
 - Add a coding-agent workflow for source-checked project rules, budgeted pre-edit recall, verification-driven revision, and measured outcome learning; token and outage reductions are stated as pilot targets, not results.
 - Publish CAMI 0.1.0 as a proposed, project-maintained open interchange specification with record and bundle JSON Schemas.
 - Document interoperability boundaries, project governance, and evidence-based security, operational, learning, RL, and specification readiness scores.
