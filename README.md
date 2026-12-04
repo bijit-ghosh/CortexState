@@ -168,7 +168,7 @@ client.call("add", scope={"user": "alice"}, text="Alice prefers tea")
 print(client.call("search", scope={"user": "alice"}, query="tea"))
 ```
 
-Set `CORTEXSTATE_API_KEY` in your trusted backend process to the generated secret used in the server's mapping. The API assigns the tenant; clients must not supply it. Permission lists restrict endpoint classes, but a key still spans every user in its tenant. Enforce end-user authorization in the backend and do not ship service keys to browsers or agents.
+Set `CORTEXSTATE_API_KEY` in your trusted backend process to the generated secret used in the server's mapping. The API assigns the tenant; clients must not supply it. Permission lists restrict endpoint classes. Add `allowed_users` to restrict a key to specific user IDs; without it, a key spans every user in its tenant. See [scope policies](docs/API.md#restrict-a-service-principal-to-user-scopes). Enforce end-user authorization in the backend and do not ship service keys to browsers or agents.
 
 JavaScript (Node.js 20+; source import, not a published npm package):
 

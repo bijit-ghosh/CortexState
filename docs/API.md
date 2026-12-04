@@ -10,7 +10,7 @@ Memory endpoints use `POST /v1/memories/{operation}` and outcome-learning endpoi
 {"<secret>": {"tenant": "team-a", "principal": "memory-api", "permissions": ["memory:read", "memory:write"]}}
 ```
 
-The service rejects legacy `secret -> tenant` mappings by default. The CLI offers `--allow-legacy-tenant-keys` only as a temporary migration option; legacy keys receive every permission. Permission names are `memory:read`, `memory:write`, `memory:delete`, `memory:purge`, `learning:read`, `learning:record`, `learning:propose`, `learning:evaluate`, `learning:approve`, `learning:rollback`, `learning:delete`, and `model:invoke`. `principal` is a log label, not an authenticated user identity. All authorized operations still span every user scope in the assigned tenant, so a trusted backend must authenticate the end user and enforce row-level access before calling CortexState.
+The service rejects legacy `secret -> tenant` mappings by default. The CLI offers `--allow-legacy-tenant-keys` only as a temporary migration option; legacy keys receive every permission. Permission names are `memory:read`, `memory:write`, `memory:delete`, `memory:purge`, `learning:read`, `learning:record`, `learning:propose`, `learning:evaluate`, `learning:approve`, `learning:rollback`, `learning:delete`, and `model:invoke`. `principal` is a log label, not an authenticated user identity. Without an `allowed_users` list, authorized operations span every user scope in the assigned tenant. With the list, every scoped operation requires exact user membership. A trusted backend must still authenticate the end user and enforce application access before calling CortexState.
 
 | Permission | Routes |
 | --- | --- |
@@ -93,3 +93,13 @@ Example add:
 ```
 
 The CLI supports local add, search, list, context, purge-expired, and serving. Use Python or HTTP for revision editing and history. `python -m cortexstate --help` lists arguments; `--db` precedes the subcommand.
+
+### Restrict a service principal to user scopes
+
+Add an optional `allowed_users` list to a key policy:
+
+```json
+{"<secret>": {"tenant": "team-a", "principal": "alice-backend", "permissions": ["memory:read", "memory:write"], "allowed_users": ["alice"]}}
+```
+
+The list must contain 1–1000 unique, non-empty user IDs. Every scoped memory, model, and learning operation checks exact user membership before dispatch; a different user receives HTTP 403. Tenant assignment still comes from the key and cannot be supplied in a request. Operation permissions remain mandatory, including separate learning approval permissions. Omission deliberately preserves tenant-wide trusted-backend access. This is a static credential boundary, not end-user login, SSO, agent/session restrictions, or dynamic identity provisioning. Apply TLS and trusted-backend authorization before deployment; use separate keys for separate principals.

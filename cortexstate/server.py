@@ -28,7 +28,7 @@ def _credential_policy(value):
         # Preserve an explicit migration path; it is rejected by default.
         string(value, "tenant")
         return {"tenant": value, "permissions": frozenset({"*"}), "legacy": True}
-    if not isinstance(value, dict) or set(value) - {"tenant", "principal", "permissions"}:
+    if not isinstance(value, dict) or set(value) - {"tenant", "principal", "permissions", "allowed_users"}:
         raise ValueError("credential values must be a tenant or a principal policy")
     tenant = string(value.get("tenant"), "tenant")
     principal = string(value.get("principal", "service"), "principal", 256)
@@ -41,8 +41,18 @@ def _credential_policy(value):
         raise ValueError("principal credentials contain an unknown permission")
     if len(set(permissions)) != len(permissions):
         raise ValueError("principal permissions must be unique")
+    allowed_users = value.get("allowed_users")
+    if "allowed_users" in value:
+        if not isinstance(allowed_users, list) or not 1 <= len(allowed_users) <= 1000:
+            raise ValueError("allowed_users must contain 1 to 1000 user IDs")
+        for user in allowed_users:
+            string(user, "allowed user")
+        if len(set(allowed_users)) != len(allowed_users):
+            raise ValueError("allowed_users must be unique")
+        allowed_users = frozenset(allowed_users)
     return {"tenant": tenant, "principal": principal,
-            "permissions": frozenset(permissions), "legacy": False}
+            "permissions": frozenset(permissions), "allowed_users": allowed_users,
+            "legacy": False}
 
 
 def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
@@ -55,8 +65,9 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
     during a controlled migration. Provision secrets outside this process.
     Rate limits are process-local and apply per API key.
 
-    Keys confer access to every user in their tenant: this API is for trusted
-    backend services and the trusted operator console, not end-user clients.
+    Keys without allowed_users confer access to every user in their tenant.
+    An optional non-empty allowed_users list restricts all scoped operations.
+    This API is for trusted backend services, not end-user clients.
     Explicit permission lists limit operations but do not replace end-user
     authorization in the trusted backend.
     """
@@ -253,6 +264,9 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                 if not isinstance(supplied_scope, dict) or "tenant" in supplied_scope:
                     raise ValueError("scope requires user; tenant is assigned by the API key")
                 scope = Scope(tenant=policy["tenant"], **supplied_scope)
+                allowed_users = policy.get("allowed_users")
+                if allowed_users is not None and scope.user not in allowed_users:
+                    return self.reply(403, {"error": "forbidden"})
                 routes = {"/v1/memories/add": memory.add, "/v1/memories/get": memory.get,
                           "/v1/memories/list": memory.list, "/v1/memories/search": memory.search,
                           "/v1/memories/update": memory.update, "/v1/memories/delete": memory.delete,

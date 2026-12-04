@@ -16,7 +16,7 @@ This table describes CortexState's shipped surface and boundaries. It makes no c
 | Conversation extraction | Validated review proposals, optional OpenAI adapter, and model-backed answer endpoint; external calls require credentials |
 | Metadata filtering | Implemented: top-level equality |
 | Context budgeting | Implemented: exact characters; model token budgeting not included |
-| Authentication and operation authorization | Implemented: static backend keys with explicit per-key operation permissions, tenant assignment, process-local rate limits, and security response headers; user-level authorization remains with the trusted backend |
+| Authentication and operation authorization | Implemented: static backend keys with explicit per-key operation permissions, tenant assignment, process-local rate limits, and security response headers; optional exact user allowlists restrict service keys; end-user identity remains with the trusted backend |
 | Reproducible eval | Implemented: small public synthetic regression fixture |
 | Deployment learning ledger | Implemented: consent-asserted, scoped outcome records, evidence-linked lesson candidates, scorecards, approval, rejection, rollback, and deletion |
 | Model/harness/skill neutrality | Implemented at the HTTP data/API boundary; no specific provider or agent framework is required, but integrations must call the API |
