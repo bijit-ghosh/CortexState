@@ -14,49 +14,12 @@ from .learning import LearningLedger
 
 log = logging.getLogger("cortexstate")
 
-PERMISSIONS = {
-    "memory:read", "memory:write", "memory:delete", "memory:purge",
-    "learning:read", "learning:record", "learning:propose",
-    "learning:evaluate", "learning:approve", "learning:rollback",
-    "learning:delete", "model:invoke",
-}
-
-
-def _credential_policy(value):
-    """Normalize a legacy tenant key or a least-privilege service principal."""
-    if isinstance(value, str):
-        # Preserve an explicit migration path; it is rejected by default.
-        string(value, "tenant")
-        return {"tenant": value, "permissions": frozenset({"*"}), "legacy": True}
-    if not isinstance(value, dict) or set(value) - {"tenant", "principal", "permissions", "allowed_users"}:
-        raise ValueError("credential values must be a tenant or a principal policy")
-    tenant = string(value.get("tenant"), "tenant")
-    principal = string(value.get("principal", "service"), "principal", 256)
-    if not principal.isascii() or any(ord(character) < 32 or ord(character) == 127 for character in principal):
-        raise ValueError("principal must contain printable ASCII characters only")
-    permissions = value.get("permissions")
-    if not isinstance(permissions, list) or not permissions:
-        raise ValueError("principal credentials require a non-empty permissions list")
-    if any(not isinstance(item, str) or item not in PERMISSIONS for item in permissions):
-        raise ValueError("principal credentials contain an unknown permission")
-    if len(set(permissions)) != len(permissions):
-        raise ValueError("principal permissions must be unique")
-    allowed_users = value.get("allowed_users")
-    if "allowed_users" in value:
-        if not isinstance(allowed_users, list) or not 1 <= len(allowed_users) <= 1000:
-            raise ValueError("allowed_users must contain 1 to 1000 user IDs")
-        for user in allowed_users:
-            string(user, "allowed user")
-        if len(set(allowed_users)) != len(allowed_users):
-            raise ValueError("allowed_users must be unique")
-        allowed_users = frozenset(allowed_users)
-    return {"tenant": tenant, "principal": principal,
-            "permissions": frozenset(permissions), "allowed_users": allowed_users,
-            "legacy": False}
+from .authorization import PERMISSIONS, _credential_policy, authorize, AuthorizedMemory
 
 
 def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
-                requests_per_minute=600, burst=60, require_explicit_permissions=True):
+                requests_per_minute=600, burst=60, require_explicit_permissions=True,
+                scoped_tokens=None):
     """Create the private HTTP adapter.
 
     ``credentials`` maps secrets to explicit
@@ -223,13 +186,17 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                 authorization = self.headers.get("Authorization", "")
                 candidate = authorization[7:] if authorization.startswith("Bearer ") else ""
                 policy = None
+                delegated = False
                 for key, value in credentials.items():
                     if hmac.compare_digest(candidate.encode(), key.encode()):
                         policy = value
+                if policy is None and scoped_tokens is not None:
+                    policy = scoped_tokens.resolve(candidate, credentials)
+                    delegated = policy is not None
                 if policy is None:
                     return self.reply(401, {"error": "unauthorized"})
                 self.request_principal = policy.get("principal", "legacy-tenant-key")
-                allowed, retry_after = allow_request(candidate, time.monotonic())
+                allowed, retry_after = allow_request((policy["tenant"], self.request_principal), time.monotonic())
                 if not allowed:
                     self.reply(429, {"error": "rate_limited", "retry_after_seconds": retry_after},
                                {"Retry-After": str(retry_after)})
@@ -264,15 +231,19 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                 if not isinstance(supplied_scope, dict) or "tenant" in supplied_scope:
                     raise ValueError("scope requires user; tenant is assigned by the API key")
                 scope = Scope(tenant=policy["tenant"], **supplied_scope)
-                allowed_users = policy.get("allowed_users")
-                if allowed_users is not None and scope.user not in allowed_users:
-                    return self.reply(403, {"error": "forbidden"})
-                routes = {"/v1/memories/add": memory.add, "/v1/memories/get": memory.get,
-                          "/v1/memories/list": memory.list, "/v1/memories/search": memory.search,
-                          "/v1/memories/update": memory.update, "/v1/memories/delete": memory.delete,
-                          "/v1/memories/history": memory.history, "/v1/memories/context": memory.context,
-                          "/v1/memories/stats": memory.stats,
-                          "/v1/memories/purge-expired": memory.purge_expired}
+                if delegated:
+                    policy = scoped_tokens.resolve(candidate, credentials)
+                    if policy is None:
+                        return self.reply(401, {"error": "unauthorized"})
+                authorize(policy, permission, scope)
+                authorized_memory = AuthorizedMemory(memory,
+                    (lambda: scoped_tokens.resolve(candidate, credentials)) if delegated else policy)
+                routes = {"/v1/memories/add": authorized_memory.add, "/v1/memories/get": authorized_memory.get,
+                          "/v1/memories/list": authorized_memory.list, "/v1/memories/search": authorized_memory.search,
+                          "/v1/memories/update": authorized_memory.update, "/v1/memories/delete": authorized_memory.delete,
+                          "/v1/memories/history": authorized_memory.history, "/v1/memories/context": authorized_memory.context,
+                          "/v1/memories/stats": authorized_memory.stats,
+                          "/v1/memories/purge-expired": authorized_memory.purge_expired}
                 routes.update({
                     "/v1/learning/record": learning.record,
                     "/v1/learning/list": learning.list,
@@ -295,7 +266,8 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                     else:
                         if set(payload) != {'question'}:
                             raise ValueError('answer requires question only')
-                        context = memory.context(payload['question'], scope=scope, max_chars=4000)
+                        authorize(policy, 'memory:read', scope)
+                        context = authorized_memory.context(payload['question'], scope=scope, max_chars=4000)
                         result = model.answer(payload['question'], context)
                     return self.reply(200, {'result': result})
                 if path.path not in routes:
@@ -304,6 +276,8 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                 if path.path.endswith('/stats'):
                     result['generation_available'] = bool(model and model.generation_model)
                 self.reply(200, {"result": result})
+            except PermissionError:
+                self.reply(403, {"error": "forbidden"})
             except Conflict as exc:
                 self.reply(409, {"error": str(exc)})
             except NotFound:

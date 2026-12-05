@@ -103,3 +103,62 @@ Add an optional `allowed_users` list to a key policy:
 ```
 
 The list must contain 1–1000 unique, non-empty user IDs. Every scoped memory, model, and learning operation checks exact user membership before dispatch; a different user receives HTTP 403. Tenant assignment still comes from the key and cannot be supplied in a request. Operation permissions remain mandatory, including separate learning approval permissions. Omission deliberately preserves tenant-wide trusted-backend access. This is a static credential boundary, not end-user login, SSO, agent/session restrictions, or dynamic identity provisioning. Apply TLS and trusted-backend authorization before deployment; use separate keys for separate principals.
+
+## Principal roles and short-lived delegated tokens
+
+Credential policies may specify `roles` **or** explicit `permissions`. Built-in
+roles are `reader` (memory/learning reads), `writer` (memory read/write/delete and
+learning read/record), `reviewer` (memory/learning reads, evaluation and approval),
+and `admin` (all supported operations). Roles are operation bundles; use
+`allowed_users` to bind them to users. Omitting `allowed_users` deliberately grants
+that service principal tenant-wide scope. Never infer a user's identity from an
+unverified request field.
+
+Trusted backend setup:
+
+```python
+from cortexstate.authorization import ScopedTokens
+from cortexstate.server import make_server
+
+# Obtain the long-lived root secret from your secret store, not client code.
+credentials = {root_secret: {
+    "tenant": "acme", "principal": "support-backend",
+    "roles": ["writer"], "allowed_users": ["alice"],
+}}
+tokens = ScopedTokens(credentials)
+server = make_server(memory, credentials, scoped_tokens=tokens)
+# Only after your backend authenticates Alice and authorizes this session:
+token = tokens.issue(root_secret, user="alice", permissions=["memory:read"],
+                     agent="support", session="session-42", ttl_seconds=300)
+# Clients send Authorization: Bearer <token> and the matching scope.
+# tokens.revoke(token) invalidates it for subsequent authorization checks.
+```
+
+Tokens are opaque random bearer credentials, valid for at most 900 seconds. They
+cannot delegate, expand parent permissions, or select a different user. Agent and
+session restrictions are optional; omission deliberately leaves those dimensions
+unrestricted. Removing or changing the parent's policy invalidates its tokens
+when checked against the server's current credential configuration. Static server
+policy changes still require restart; restart invalidates all delegated tokens.
+Tokens and revocation are process-local, bounded to 10,000 active entries by
+default. Multi-process deployments require a shared authority before relying on
+cross-instance issuance or revocation. Rate limits are shared by tenant/principal
+so issuing more tokens does not create separate request budgets.
+
+There is no public token issuance endpoint and no OIDC/SSO implementation. The
+application must verify end-user identity before calling `issue`. Use HTTPS in
+deployment; never expose root service keys to browsers. Legacy tenant-only keys
+require the explicit `require_explicit_permissions=False` migration option.
+
+For in-process integrations, `tokens.bind(memory, token)` returns a principal-bound
+client that checks permissions, tenant, user, agent/session scope, expiration and
+revocation on every memory operation. For example:
+
+```python
+from cortexstate import Scope
+client = tokens.bind(memory, token)
+client.stats(scope=Scope("acme", "alice", "support", "session-42"))
+```
+Raw `Memory` remains a privileged storage API; it is not a security sandbox for
+untrusted Python running in the same process. HTTP learning routes enforce the
+same principal scope and their separate operation permissions.
