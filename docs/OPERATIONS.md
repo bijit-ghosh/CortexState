@@ -55,3 +55,17 @@ The service logs method, normalized route, HTTP status, configured principal lab
 ## Production deployment checklist
 
 Before internet-facing or sensitive use, place the service behind a maintained TLS gateway; authenticate callers and enforce user-level authorization in a trusted backend; configure shared rate, request-size, and provider-spend quotas; restrict dashboard access; pin and scan dependencies and container images; define retention and backup encryption; establish tested restore and incident procedures; and complete a threat model and independent security review. Test migrations before upgrades because this version has no online migration framework. The included checks do not provide load, multi-process isolation, failover, or recovery certification.
+
+## Probe an authorized HTTPS gateway
+
+Use a dedicated service key with only `memory:read` and an `allowed_users` list containing a disposable allowed user. Choose a distinct disposable denied user that is not in the list. Provision the key through your secret manager into `CORTEXSTATE_API_KEY`; do not put it in command arguments, reports, or issue text.
+
+```bash
+python -m cortexstate.qualification \
+  --url https://your-authorized-gateway.example \
+  --allowed-user probe-allowed --denied-user probe-denied
+```
+
+For a private CA, add `--ca-file /path/to/approved-ca-bundle.pem`. Certificate and hostname validation remain enabled. The probe rejects plaintext, credential-bearing URLs, query strings, fragments, and redirects. It makes four status checks: authorized statistics (200 with a statistics-shaped JSON result), denied user (403), forged tenant (400), and forbidden learning promotion (403). The promotion request omits required arguments so that an overprivileged key cannot promote a candidate. It does not write memories or output returned data, keys, URLs, or user identifiers. The JSON report contains check names, expected/observed statuses, and pass/fail; exit code 0 means these four checks passed, 1 means a check failed, and 2 means invalid configuration.
+
+Run only against an endpoint you are authorized to test. Preserve the source revision and gateway configuration version separately with the report. Local TLS fixture tests validate the probe, not your real gateway. A pass does not qualify SSO, key revocation, quotas, retention, load, or regulated production. End-user authentication and application authorization remain separate controls.
