@@ -162,3 +162,16 @@ client.stats(scope=Scope("acme", "alice", "support", "session-42"))
 Raw `Memory` remains a privileged storage API; it is not a security sandbox for
 untrusted Python running in the same process. HTTP learning routes enforce the
 same principal scope and their separate operation permissions.
+
+
+### Learning approval attribution
+
+HTTP `/v1/learning/promote` assigns `approved_by` from the authenticated
+credential's configured principal. Delegated tokens retain their parent's
+principal label. Omit `approved_by` in new clients; existing clients may provide
+it only when it exactly matches that label. Conflicting values return 403 before
+mutation. Permission and user-scope checks still apply. Legacy tenant keys, when
+explicitly enabled, record `legacy-tenant-key`, not an individual identity.
+Principal labels are operator-configured service identities, not verified OIDC
+user identities. The privileged in-process `LearningLedger.promote` API still
+requires its trusted caller to supply an authenticated `approved_by` value.

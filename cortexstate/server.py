@@ -272,6 +272,13 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                     return self.reply(200, {'result': result})
                 if path.path not in routes:
                     return self.reply(404, {"error": "not_found"})
+                if path.path == '/v1/learning/promote':
+                    # Audit attribution comes from verified credential policy,
+                    # never an arbitrary label supplied in a request body.
+                    actor = self.request_principal
+                    if 'approved_by' in payload and payload['approved_by'] != actor:
+                        return self.reply(403, {'error': 'forbidden'})
+                    payload['approved_by'] = actor
                 result = routes[path.path](scope=scope, **payload)
                 if path.path.endswith('/stats'):
                     result['generation_available'] = bool(model and model.generation_model)
