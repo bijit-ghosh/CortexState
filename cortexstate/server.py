@@ -1,4 +1,5 @@
 """Small authenticated HTTP adapter for local/private deployments."""
+import hashlib
 import hmac
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
@@ -19,7 +20,7 @@ from .authorization import PERMISSIONS, _credential_policy, authorize, Authorize
 
 def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                 requests_per_minute=600, burst=60, require_explicit_permissions=True,
-                scoped_tokens=None):
+                scoped_tokens=None, separate_duties=False):
     """Create the private HTTP adapter.
 
     ``credentials`` maps secrets to explicit
@@ -51,7 +52,7 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
     if require_explicit_permissions and any(policy["legacy"] for policy in normalized.values()):
         raise ValueError("explicit permission policies are required by this deployment")
     credentials = normalized
-    learning = LearningLedger(memory)
+    learning = LearningLedger(memory, separate_duties=separate_duties)
     rate_lock = threading.Lock()
     rate_buckets = {}
     refill_per_second = requests_per_minute / 60.0
@@ -189,7 +190,7 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                 delegated = False
                 for key, value in credentials.items():
                     if hmac.compare_digest(candidate.encode(), key.encode()):
-                        policy = value
+                        policy = {**value, "credential_identity": "key:" + hashlib.sha256(key.encode()).hexdigest()}
                 if policy is None and scoped_tokens is not None:
                     policy = scoped_tokens.resolve(candidate, credentials)
                     delegated = policy is not None
@@ -272,6 +273,10 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                     return self.reply(200, {'result': result})
                 if path.path not in routes:
                     return self.reply(404, {"error": "not_found"})
+                if path.path in ('/v1/learning/evaluate', '/v1/learning/promote'):
+                    if 'principal' in payload:
+                        raise ValueError('principal is assigned by the authenticated credential')
+                    payload['principal'] = policy['credential_identity']
                 if path.path == '/v1/learning/promote':
                     # Audit attribution comes from verified credential policy,
                     # never an arbitrary label supplied in a request body.

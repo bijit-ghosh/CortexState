@@ -175,3 +175,32 @@ explicitly enabled, record `legacy-tenant-key`, not an individual identity.
 Principal labels are operator-configured service identities, not verified OIDC
 user identities. The privileged in-process `LearningLedger.promote` API still
 requires its trusted caller to supply an authenticated `approved_by` value.
+
+### Scoped authorization with separated learning duties
+
+`make_server(..., separate_duties=True)` requires evaluation and promotion to
+come from different authenticated **parent credentials**. Both routes attach a
+stable SHA-256 credential fingerprint internally; request bodies cannot supply
+`principal`. Delegated tokens retain the fingerprint of their parent key, even
+when separate child tokens have different permissions. Issuing another token
+therefore cannot turn the evaluator into a distinct approver. Rotating a root key
+creates a new credential identity: protect root-key provisioning independently.
+This is credential separation, not proof that two independent humans reviewed a
+lesson. Display attribution (`approved_by`) remains the configured principal label.
+
+Existing `reader`, `writer`, `reviewer`, `admin` roles and explicit permissions
+remain supported. The ledger role aliases are also accepted: `memory` grants
+memory operations/model invocation; `learning` grants read/record/propose;
+`evaluator` grants evaluation; `approver` grants approval/rollback/deletion of
+learning experiences. Combine aliases explicitly and retain `allowed_users`.
+For example, provision one restricted credential with `roles=["evaluator"]` and
+another with `roles=["approver"]`, then enable `separate_duties` on the server.
+The option defaults to false for compatibility. Explicit legacy-key opt-in is
+unchanged; do not treat a tenant-wide key as end-user authentication.
+
+Opening the ledger adds nullable `principal`/`approved_principal` columns to
+older databases without discarding candidates. With separation enabled, an older
+scorecard lacking authenticated attribution must be re-evaluated before a new
+promotion. Privileged native ledger callers must supply trusted identities;
+HTTP derives them from credentials. This integrates the principal-tracking and
+duty-separation contract, not every change on other development branches.

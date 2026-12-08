@@ -1,4 +1,5 @@
 """Native authorization for trusted backends; not an end-user identity provider."""
+import hashlib
 import secrets
 import threading
 import time
@@ -17,6 +18,11 @@ ROLES = {
     "writer": frozenset({"memory:read", "memory:write", "memory:delete", "learning:read", "learning:record"}),
     "reviewer": frozenset({"memory:read", "learning:read", "learning:evaluate", "learning:approve"}),
     "admin": frozenset(PERMISSIONS),
+    # Explicit aliases for the learning-ledger branch's role vocabulary.
+    "memory": frozenset(p for p in PERMISSIONS if p.startswith('memory:')) | frozenset({'model:invoke'}),
+    "learning": frozenset({'learning:read', 'learning:record', 'learning:propose'}),
+    "evaluator": frozenset({'learning:evaluate'}),
+    "approver": frozenset({'learning:approve', 'learning:rollback', 'learning:delete'}),
 }
 
 
@@ -117,7 +123,8 @@ class ScopedTokens:
             if parent is None or parent != original: return None
             return {**parent, 'permissions': item['permissions'],
                     'allowed_users': frozenset({item['user']}),
-                    'agent': item['agent'], 'session': item['session']}
+                    'agent': item['agent'], 'session': item['session'],
+                    'credential_identity': 'key:' + hashlib.sha256(item['parent'].encode()).hexdigest()}
 
     def bind(self, memory, token):
         """Return a token-bound memory client, rechecking expiry/revocation per call."""
