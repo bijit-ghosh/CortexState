@@ -69,3 +69,17 @@ python -m cortexstate.qualification \
 For a private CA, add `--ca-file /path/to/approved-ca-bundle.pem`. Certificate and hostname validation remain enabled. The probe rejects plaintext, credential-bearing URLs, query strings, fragments, and redirects. It makes four status checks: authorized statistics (200 with a statistics-shaped JSON result), denied user (403), forged tenant (400), and forbidden learning promotion (403). The promotion request omits required arguments so that an overprivileged key cannot promote a candidate. It does not write memories or output returned data, keys, URLs, or user identifiers. The JSON report contains check names, expected/observed statuses, and pass/fail; exit code 0 means these four checks passed, 1 means a check failed, and 2 means invalid configuration.
 
 Run only against an endpoint you are authorized to test. Preserve the source revision and gateway configuration version separately with the report. Local TLS fixture tests validate the probe, not your real gateway. A pass does not qualify SSO, key revocation, quotas, retention, load, or regulated production. End-user authentication and application authorization remain separate controls.
+
+## Synthetic restore validation
+
+Run `python -m cortexstate.recovery` to exercise a disposable local database,
+SQLite online backup, a separate restored file, integrity checks, tenant-scoped
+reads, principal attribution, and restored separation-of-duties enforcement.
+The command creates its own fixtures; it never opens your configured database.
+It prints only boolean check results and exits nonzero if a check fails. Backup
+copying refuses to overwrite an existing destination and removes incomplete
+copies on failure. This is a repeatable local regression drill, not a backup
+scheduler, customer-data backup, target-environment restore qualification or
+upgrade/rollback certification. Rehearse the documented operational restore with
+your embedding configuration, encryption, permissions and retention policies
+before relying on a deployment. Do not upload real backup files as test evidence.
