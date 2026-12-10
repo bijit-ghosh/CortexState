@@ -204,3 +204,20 @@ scorecard lacking authenticated attribution must be re-evaluated before a new
 promotion. Privileged native ledger callers must supply trusted identities;
 HTTP derives them from credentials. This integrates the principal-tracking and
 duty-separation contract, not every change on other development branches.
+
+### Reserved learning provenance
+
+Ordinary memory add/update requests cannot set `learning_candidate_id` or
+`evaluation_id`. Successful ledger promotion writes these fields through a
+private trusted-storage path. Memories carrying either reserved field cannot be
+rewritten with the ordinary update API, including by stripping their metadata;
+roll back the candidate and propose/evaluate a revised lesson instead. Scoped
+read and deletion permissions remain in effect. This guards metadata provenance,
+not the truth of the evaluator's evidence or arbitrary content in normal memories.
+
+Existing records with these fields become read-only for updates but are not
+retrospectively verified. Inspect historical attribution against the ledger;
+there is no automatic cleanup or destructive migration. Privileged in-process
+code can still access raw storage: the private ledger method is not a sandbox
+against malicious Python in the same process. Only the provenance boundary is
+ported here; the broader hardening branch remains separate.

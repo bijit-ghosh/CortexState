@@ -313,7 +313,7 @@ class LearningLedger:
                 db.execute("UPDATE learning_candidates SET status='promoting',approved_by=?,approved_principal=?,updated=? WHERE scope=? AND id=?",
                            (approved_by, principal, self.clock(), scope_key, identifier))
         try:
-            record = self.memory.add(
+            record = self.memory._add_lesson(
                 row["content"], scope=scope,
                 metadata={"kind": row["category"], "learning_candidate_id": identifier,
                           "experience_ids": [item["experience_id"] for item in evidence],
