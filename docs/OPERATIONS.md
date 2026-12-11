@@ -2,13 +2,31 @@
 
 ## Deployment boundary
 
-This preview uses Python's stdlib threaded HTTP server with a 32-handler concurrency cap, a 64-connection accept queue, and a 10-second socket timeout. Use it locally or on a private development network. An internet deployment still requires a reviewed gateway for TLS, rate limits, request quotas, and monitoring; the included server has no built-in per-tenant quotas or production availability claim. Do not expose the SQLite file or embed tenant keys in a public frontend.
+The HTTP adapter uses Python's stdlib threaded server with a 32-handler concurrency cap, a 64-connection accept queue, a 10-second socket timeout, a request body limit, and configurable per-key process-local rate limiting. It has explicit per-key operation permissions and `/ready` checks database connectivity. Treat it as a private service behind a reviewed TLS gateway; an optional `allowed_users` policy restricts each service key to exact user IDs. It does not implement end-user identity, distributed quotas, HA, or a production availability target. Do not expose the SQLite file or embed service keys in a public frontend.
 
 The Docker recipe runs as a non-root user and Compose binds only to loopback. Use `docker compose config` to validate your resolved configuration without sharing its output: it contains credentials. Docker execution is not part of the Python test suite.
 
 ## Credentials
 
-Generate random keys with at least 32 ASCII characters and map them to tenant IDs in `CORTEXSTATE_KEYS`. The server rejects a missing mapping. Supply credentials through your secret manager or environment, not committed files. Rotation requires replacing the mapping and restarting the process. Keep the old and new key together during a deliberate overlap window if needed, then remove the old one. Keys authorize every user in their tenant.
+Generate random keys with at least 32 ASCII characters and map each key to a structured policy in `CORTEXSTATE_KEYS`:
+
+```json
+{"<secret>": {"tenant": "team-a", "principal": "memory-service", "permissions": ["memory:read", "memory:write"]}}
+```
+
+Use the smallest permission set needed. `principal` is only an operator-configured log label. Without `allowed_users`, a key authorizes those operations across all user/agent/session scopes within its tenant. With the list, only the listed users are allowed; agent/session access is not further restricted. Your trusted backend must still authenticate end users and enforce application access. The server rejects legacy key-to-tenant mappings by default. `--allow-legacy-tenant-keys` enables a temporary migration path with full permissions; remove it after all keys have explicit policies. Supply credentials through a secret manager or environment, never committed files. Rotation currently requires replacing the mapping and restarting. A deliberate overlap window can include old and new keys, then remove the old key.
+
+The built-in limiter uses a token bucket per key and process: 600 requests/minute with a burst of 60 by default. Tune with `serve --requests-per-minute` and `--burst`. A 429 response includes `Retry-After`. Buckets reset on restart and are not coordinated between workers, replicas, or tenants sharing a key. Add gateway-level aggregate, tenant, and model-spend quotas for shared deployments.
+
+Trusted operators using `ScopedTokens` can call `revoke_parent(parent_key)` to
+invalidate that issuer's existing delegated tokens and prevent further issuance
+from that parent. Native bound clients and HTTP delegated requests recheck this
+state. Unrelated parents remain active. This action is terminal for the issuer
+instance and returns false if the parent is already absent. It does not remove
+the direct service key from the HTTP server's credential mapping: rotate that
+mapping and restart to revoke direct key access. Revocation is process-local,
+must be applied to each issuer, and cannot undo operations already authorized.
+Do not expose token or parent revocation as an unauthenticated client endpoint.
 
 ## Persistence, backup, restore
 
@@ -42,4 +60,36 @@ Expiry hides live facts but does not immediately remove their history. Schedule 
 | Database locked | Slow embedder or concurrent writes; investigate before increasing timeouts |
 | Empty context | Facts may exceed the character budget; increase budget deliberately |
 
-No prompt/credential/access URL logging is enabled by default. The health endpoint is liveness only; a deployment should add a non-sensitive readiness probe and external metrics before relying on it operationally.
+The service logs method, normalized route, HTTP status, configured principal label, and duration; it omits request bodies, credentials, query strings, and user scope. Keep principal labels non-sensitive. `/health` is liveness; `/ready` confirms only that a simple database query succeeds. Add external metrics, alerting, request tracing with privacy controls, and a monitored readiness/liveness setup before relying on it operationally.
+
+## Production deployment checklist
+
+Before internet-facing or sensitive use, place the service behind a maintained TLS gateway; authenticate callers and enforce user-level authorization in a trusted backend; configure shared rate, request-size, and provider-spend quotas; restrict dashboard access; pin and scan dependencies and container images; define retention and backup encryption; establish tested restore and incident procedures; and complete a threat model and independent security review. Test migrations before upgrades because this version has no online migration framework. The included checks do not provide load, multi-process isolation, failover, or recovery certification.
+
+## Probe an authorized HTTPS gateway
+
+Use a dedicated service key with only `memory:read` and an `allowed_users` list containing a disposable allowed user. Choose a distinct disposable denied user that is not in the list. Provision the key through your secret manager into `CORTEXSTATE_API_KEY`; do not put it in command arguments, reports, or issue text.
+
+```bash
+python -m cortexstate.qualification \
+  --url https://your-authorized-gateway.example \
+  --allowed-user probe-allowed --denied-user probe-denied
+```
+
+For a private CA, add `--ca-file /path/to/approved-ca-bundle.pem`. Certificate and hostname validation remain enabled. The probe rejects plaintext, credential-bearing URLs, query strings, fragments, and redirects. It makes four status checks: authorized statistics (200 with a statistics-shaped JSON result), denied user (403), forged tenant (400), and forbidden learning promotion (403). The promotion request omits required arguments so that an overprivileged key cannot promote a candidate. It does not write memories or output returned data, keys, URLs, or user identifiers. The JSON report contains check names, expected/observed statuses, and pass/fail; exit code 0 means these four checks passed, 1 means a check failed, and 2 means invalid configuration.
+
+Run only against an endpoint you are authorized to test. Preserve the source revision and gateway configuration version separately with the report. Local TLS fixture tests validate the probe, not your real gateway. A pass does not qualify SSO, key revocation, quotas, retention, load, or regulated production. End-user authentication and application authorization remain separate controls.
+
+## Synthetic restore validation
+
+Run `python -m cortexstate.recovery` to exercise a disposable local database,
+SQLite online backup, a separate restored file, integrity checks, tenant-scoped
+reads, principal attribution, and restored separation-of-duties enforcement.
+The command creates its own fixtures; it never opens your configured database.
+It prints only boolean check results and exits nonzero if a check fails. Backup
+copying refuses to overwrite an existing destination and removes incomplete
+copies on failure. This is a repeatable local regression drill, not a backup
+scheduler, customer-data backup, target-environment restore qualification or
+upgrade/rollback certification. Rehearse the documented operational restore with
+your embedding configuration, encryption, permissions and retention policies
+before relying on a deployment. Do not upload real backup files as test evidence.

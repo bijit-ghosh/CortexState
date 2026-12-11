@@ -21,6 +21,9 @@ else:
         _rust_rank = None
 
 
+RESERVED_METADATA = frozenset({"learning_candidate_id", "evaluation_id"})
+
+
 class Conflict(Exception):
     """A stale revision or reused idempotency key conflicts with current state."""
 
@@ -158,7 +161,20 @@ class Memory:
         db.execute("INSERT INTO events(id,scope,revision,action,at,snapshot) VALUES(?,?,?,?,?,?)",
                    (record["id"], scope.key(), record["revision"], action, self.clock(), json.dumps(record)))
 
+    @staticmethod
+    def _reject_reserved(metadata):
+        if isinstance(metadata, dict) and RESERVED_METADATA & metadata.keys():
+            raise ValueError('learning provenance fields are reserved for ledger promotion')
+
     def add(self, text, *, scope, metadata=None, ttl_seconds=None, idempotency_key=None):
+        self._reject_reserved(metadata)
+        return self._add(text, scope, metadata, ttl_seconds, idempotency_key)
+
+    def _add_lesson(self, text, *, scope, metadata, idempotency_key):
+        """Trusted ledger path; raw in-process storage is not a Python sandbox."""
+        return self._add(text, scope, metadata, None, idempotency_key)
+
+    def _add(self, text, scope, metadata, ttl_seconds, idempotency_key):
         text = string(text, "text", 32768)
         meta = self._metadata(metadata)
         if ttl_seconds is not None:
@@ -214,11 +230,14 @@ class Memory:
     def update(self, identifier, text, *, scope, expected_revision, metadata=None):
         string(text, "text", 32768)
         integer(expected_revision, "expected_revision", 1, 2147483647)
+        self._reject_reserved(metadata)
         meta = self._metadata(metadata) if metadata is not None else None
         vector = self._vector(text)
         with self._db() as db:
             db.execute("BEGIN IMMEDIATE")
             old = self._visible(db, identifier, scope)
+            if RESERVED_METADATA & json.loads(old['metadata']).keys():
+                raise Conflict('promoted lessons are read-only; roll back and propose a revised lesson')
             if old["revision"] != expected_revision:
                 raise Conflict("stale revision; fetch the latest memory before editing")
             self._dimensions(db, vector)
