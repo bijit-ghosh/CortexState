@@ -18,6 +18,16 @@ Use the smallest permission set needed. `principal` is only an operator-configur
 
 The built-in limiter uses a token bucket per key and process: 600 requests/minute with a burst of 60 by default. Tune with `serve --requests-per-minute` and `--burst`. A 429 response includes `Retry-After`. Buckets reset on restart and are not coordinated between workers, replicas, or tenants sharing a key. Add gateway-level aggregate, tenant, and model-spend quotas for shared deployments.
 
+Trusted operators using `ScopedTokens` can call `revoke_parent(parent_key)` to
+invalidate that issuer's existing delegated tokens and prevent further issuance
+from that parent. Native bound clients and HTTP delegated requests recheck this
+state. Unrelated parents remain active. This action is terminal for the issuer
+instance and returns false if the parent is already absent. It does not remove
+the direct service key from the HTTP server's credential mapping: rotate that
+mapping and restart to revoke direct key access. Revocation is process-local,
+must be applied to each issuer, and cannot undo operations already authorized.
+Do not expose token or parent revocation as an unauthenticated client endpoint.
+
 ## Persistence, backup, restore
 
 Use a dedicated database file on persistent local storage. Each operation opens and closes its connection; writes are serialized by SQLite with a bounded 10-second busy wait. Do not use `:memory:` or a shared network filesystem. Schema version migrations are not supplied in this release.

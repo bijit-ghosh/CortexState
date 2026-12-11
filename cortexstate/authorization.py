@@ -101,6 +101,9 @@ class ScopedTokens:
         for name, value in [('agent', agent), ('session', session)]:
             if value is not None: string(value, name)
         with self._lock:
+            # Revocation may have occurred while validating the requested scope.
+            if self._parents.get(parent_key) is not parent:
+                raise PermissionError("revoked parent principal")
             now = self._clock()
             self._tokens = {k:v for k,v in self._tokens.items() if v['expires'] > now}
             if len(self._tokens) >= self._capacity:
@@ -133,6 +136,20 @@ class ScopedTokens:
     def revoke(self, token):
         with self._lock:
             return self._tokens.pop(token, None) is not None
+
+    def revoke_parent(self, parent_key):
+        """Revoke this issuer's delegation authority and all its existing children.
+
+        Process-local and terminal for this issuer instance. This does not remove
+        the service key from a running HTTP server; rotate that mapping separately.
+        Calls already past authorization may finish.
+        """
+        with self._lock:
+            if self._parents.pop(parent_key, None) is None:
+                return False
+            self._tokens = {token: policy for token, policy in self._tokens.items()
+                            if policy['parent'] != parent_key}
+            return True
 
 
 def authorize(policy, permission, scope):

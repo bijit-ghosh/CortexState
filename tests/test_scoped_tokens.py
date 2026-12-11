@@ -99,3 +99,50 @@ class ScopedTokenTests(unittest.TestCase):
         server=make_server(self.memory,{'l'*40:'team'},port=0,require_explicit_permissions=False)
         server.server_close()
         with self.assertRaises(ValueError):make_server(self.memory,{'l'*40:'team'},port=0)
+
+    def test_parent_revocation_denies_existing_native_and_http_children(self):
+        tokens = [self.token(), self.token(agent='support')]
+        client = self.tokens.bind(self.memory, tokens[0])
+        client.stats(scope=Scope('team', 'alice'))
+        self.assertEqual(self.call(tokens[0]), 200)
+        self.assertTrue(self.tokens.revoke_parent(KEY))
+        self.assertFalse(self.tokens.revoke_parent(KEY))
+        with self.assertRaises(PermissionError):
+            client.stats(scope=Scope('team', 'alice'))
+        for token in tokens:
+            self.assertEqual(self.call(token), 401)
+        with self.assertRaises(PermissionError): self.token()
+        # Service-key rotation remains the server operator's responsibility.
+        self.assertEqual(self.call(KEY), 200)
+
+    def test_parent_revocation_preserves_other_principals(self):
+        other = 'o' * 40
+        tokens = ScopedTokens({**POLICIES, other: POLICIES[KEY]})
+        revoked = tokens.issue(KEY, user='alice', permissions=['memory:read'])
+        retained = tokens.issue(other, user='alice', permissions=['memory:read'])
+        client = tokens.bind(self.memory, retained)
+        tokens.revoke_parent(KEY)
+        self.assertIsNone(tokens.resolve(revoked, {KEY:_credential_policy(POLICIES[KEY])}))
+        client.stats(scope=Scope('team', 'alice'))
+        tokens.issue(other, user='alice', permissions=['memory:read'])
+
+    def test_parent_revocation_during_issuance_cannot_leave_valid_child(self):
+        entered, release = threading.Event(), threading.Event()
+        original = self.tokens._clock
+        def clock():
+            entered.set()
+            if not release.wait(3): raise RuntimeError('test synchronization timeout')
+            return original()
+        self.tokens._clock = clock
+        issued = []
+        issuer = threading.Thread(target=lambda: issued.append(self.token()))
+        issuer.start()
+        self.assertTrue(entered.wait(3))
+        revoker = threading.Thread(target=lambda: self.tokens.revoke_parent(KEY))
+        revoker.start()
+        release.set()
+        issuer.join(3); revoker.join(3)
+        self.assertFalse(issuer.is_alive()); self.assertFalse(revoker.is_alive())
+        self.assertEqual(len(issued), 1)
+        self.assertIsNone(self.tokens.resolve(issued[0], {KEY:_credential_policy(POLICIES[KEY])}))
+        with self.assertRaises(PermissionError): self.token()

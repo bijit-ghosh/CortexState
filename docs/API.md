@@ -132,6 +132,8 @@ token = tokens.issue(root_secret, user="alice", permissions=["memory:read"],
                      agent="support", session="session-42", ttl_seconds=300)
 # Clients send Authorization: Bearer <token> and the matching scope.
 # tokens.revoke(token) invalidates it for subsequent authorization checks.
+# tokens.revoke_parent(root_secret) invalidates all of this issuer's children
+# and prevents further issuance from that parent in this issuer instance.
 ```
 
 Tokens are opaque random bearer credentials, valid for at most 900 seconds. They
