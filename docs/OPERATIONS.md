@@ -30,7 +30,24 @@ Do not expose token or parent revocation as an unauthenticated client endpoint.
 
 ## Persistence, backup, restore
 
-Use a dedicated database file on persistent local storage. Each operation opens and closes its connection; writes are serialized by SQLite with a bounded 10-second busy wait. Do not use `:memory:` or a shared network filesystem. Schema version migrations are not supplied in this release.
+Use a dedicated database file on persistent local storage. Each operation opens and closes its connection; writes are serialized by SQLite with a bounded 10-second busy wait. Do not use `:memory:` or a shared network filesystem.
+
+The core memory engine reserves SQLite `user_version` for its schema version.
+New databases use core version 1. Recognized version-0 core tables are checked
+and marked as version 1 in a transaction, after the embedding identity check;
+records are not rewritten. Empty databases are initialized in the same
+transaction. Unrecognized legacy layouts and unsupported versions are rejected
+before schema or journal-mode writes. Reopening a supported database preserves
+its version. SQLite backup/restore preserves this marker along with the data.
+The marker covers core memory tables, not every extension's schema. Learning
+ledger additive columns remain a separate compatibility path.
+
+Back up before upgrading and rehearse against a separate restored copy with the
+original embedding configuration. This is one limited compatibility transition,
+not an online migration framework, automatic downgrade or target-environment
+upgrade certification. Older releases that never checked `user_version` cannot
+be made safe by this guard; do not use them to open an upgraded live database.
+Use an appropriate pre-upgrade backup for rollback and reconcile later writes.
 
 For a consistent backup, stop writers or use SQLite's online backup API. Example with writers stopped:
 

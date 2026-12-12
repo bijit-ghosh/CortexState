@@ -22,6 +22,13 @@ else:
 
 
 RESERVED_METADATA = frozenset({"learning_candidate_id", "evaluation_id"})
+CORE_SCHEMA_VERSION = 1
+CORE_COLUMNS = {
+    'config': ('key', 'value'),
+    'memories': ('id', 'scope', 'text', 'metadata', 'vector', 'revision', 'created', 'updated', 'expires'),
+    'events': ('seq', 'id', 'scope', 'revision', 'action', 'at', 'snapshot'),
+    'requests': ('scope', 'key', 'fingerprint', 'response', 'memory_id'),
+}
 
 
 class Conflict(Exception):
@@ -79,8 +86,19 @@ class Memory:
             raise ValueError("Use a file path; each operation uses its own connection")
         self.embedding_id = string(embedding_id, "embedding_id") if embedder else "none"
         with self._db() as db:
-            db.execute("PRAGMA journal_mode=WAL")
-            db.executescript('''
+            # Check before any schema or journal-mode write, then recheck under
+            # the write lock so concurrent openers cannot race an upgrade.
+            self._check_version(db)
+            db.execute('BEGIN IMMEDIATE')
+            version = self._check_version(db)
+            tables = {row[0] for row in db.execute("SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'")}
+            if tables or version:
+                if not set(CORE_COLUMNS).issubset(tables) or any(
+                    tuple(row[1] for row in db.execute(f'PRAGMA table_info({table})')) != columns
+                    for table, columns in CORE_COLUMNS.items()
+                ):
+                    raise ValueError('Unrecognized legacy schema or incompatible core tables; restore or inspect a copy')
+            schema = '''
                 CREATE TABLE IF NOT EXISTS config (key TEXT PRIMARY KEY, value TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS memories (
                     id TEXT PRIMARY KEY, scope TEXT NOT NULL, text TEXT NOT NULL,
@@ -98,11 +116,24 @@ class Memory:
                     response TEXT NOT NULL, memory_id TEXT NOT NULL,
                     PRIMARY KEY(scope,key));
                 CREATE INDEX IF NOT EXISTS by_request_memory ON requests(scope,memory_id);
-            ''')
+            '''
+            # executescript implicitly commits, which would break upgrade rollback.
+            for statement in schema.split(';'):
+                if statement.strip(): db.execute(statement)
             db.execute("INSERT OR IGNORE INTO config VALUES ('embedding_id', ?)", (self.embedding_id,))
             configured = db.execute("SELECT value FROM config WHERE key='embedding_id'").fetchone()[0]
             if configured != self.embedding_id:
                 raise ValueError("Store embedding_id differs; use the original embedder or a new database")
+            db.execute(f'PRAGMA user_version={CORE_SCHEMA_VERSION}')
+            db.commit()
+            db.execute("PRAGMA journal_mode=WAL")
+
+    @staticmethod
+    def _check_version(db):
+        version = db.execute('PRAGMA user_version').fetchone()[0]
+        if version not in (0, CORE_SCHEMA_VERSION):
+            raise ValueError('Unsupported core schema version; use a compatible runtime and inspect a backup')
+        return version
 
     @contextmanager
     def _db(self):
