@@ -25,6 +25,12 @@ jobs:
       - run: maturin build --release --features python --out ../work/rust-wheel
         working-directory: rust
       - run: python -m pip install --no-index --find-links work/rust-wheel cortexstate-rank
+      - uses: actions/checkout@v4
+        with:
+          ref: 9a8fad2b11c2730e336f6bf2f8ec43fba736f23b
+          path: work/pre-guard
+          persist-credentials: false
+      - run: python -m cortexstate.upgrade_rehearsal work/pre-guard
       - run: python -m unittest discover -s tests -v
       - run: node --test sdk/javascript/test.mjs
       - run: node --check cortexstate/dashboard/app.js

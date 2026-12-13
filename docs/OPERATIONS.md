@@ -110,3 +110,18 @@ scheduler, customer-data backup, target-environment restore qualification or
 upgrade/rollback certification. Rehearse the documented operational restore with
 your embedding configuration, encryption, permissions and retention policies
 before relying on a deployment. Do not upload real backup files as test evidence.
+
+## Rehearse a core schema upgrade and rollback
+
+Run `python -m cortexstate.upgrade_rehearsal /path/to/trusted-legacy-checkout`
+against a trusted pre-guard checkout such as commit
+`9a8fad2b11c2730e336f6bf2f8ec43fba736f23b`. The command executes that checkout
+with the current Python interpreter in a separate process. It generates its
+own databases, backs up the old layout, upgrades a copy of the workload in
+place and verifies that the older runtime can reopen a separately restored
+backup. It reports only boolean results. It never opens a deployment database.
+
+The restored backup intentionally excludes post-upgrade writes. For a real
+rollback, stop writers, preserve the newer database separately, and reconcile
+post-backup writes before reopening traffic. Rehearse with your deployment's
+storage, embedding configuration and recovery targets.
