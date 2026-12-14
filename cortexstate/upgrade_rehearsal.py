@@ -1,13 +1,18 @@
 """Exercise a core-schema upgrade and backup rollback using disposable data."""
 import argparse
-from contextlib import closing
+from contextlib import closing, contextmanager
 import json
 from pathlib import Path
 import sqlite3
 import subprocess
 import sys
+from threading import Thread
+from urllib.error import HTTPError
+from urllib.request import Request, urlopen
 from tempfile import TemporaryDirectory
 
+from .authorization import ScopedTokens
+from .server import make_server
 from .memory import CORE_SCHEMA_VERSION, Memory, Scope
 from .recovery import _copy
 
@@ -47,6 +52,60 @@ def _version(path):
         return db.execute("PRAGMA user_version").fetchone()[0]
 
 
+@contextmanager
+def _restored_server(path, policies, tokens):
+    with make_server(Memory(path), policies, port=0, scoped_tokens=tokens) as server:
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield f"http://127.0.0.1:{server.server_port}"
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+def _read_record(url, credential, identifier):
+    request = Request(
+        url + "/v1/memories/get",
+        data=json.dumps({"identifier": identifier, "scope": {"user": "fixture-user"}}).encode(),
+        headers={"Authorization": f"Bearer {credential}", "Content-Type": "application/json"},
+    )
+    try:
+        with urlopen(request, timeout=5) as response:
+            return response.status, json.load(response)
+    except HTTPError as error:
+        with error:
+            return error.code, None
+
+
+def _check_restored_access(path, identifier):
+    allowed, other = "a" * 40, "b" * 40
+    policies = {
+        key: {"tenant": tenant, "principal": name, "roles": ["reader"],
+              "allowed_users": ["fixture-user"]}
+        for key, tenant, name in (
+            (allowed, "fixture-team", "fixture-reader"),
+            (other, "other-team", "other-reader"),
+        )
+    }
+    tokens = ScopedTokens(policies)
+    token = tokens.issue(allowed, user="fixture-user", permissions=["memory:read"])
+    with _restored_server(path, policies, tokens) as url:
+        status, record = _read_record(url, token, identifier)
+        cross_status, _ = _read_record(url, other, identifier)
+        revoked = tokens.revoke(token)
+        revoked_status, _ = _read_record(url, token, identifier)
+    with _restored_server(path, policies, ScopedTokens(policies)) as url:
+        restart_status, _ = _read_record(url, token, identifier)
+        restart_allowed, _ = _read_record(url, allowed, identifier)
+    return {
+        "restored_scoped_read": status == 200 and record.get("result", {}).get("text") == "corrected",
+        "restored_cross_tenant_denied": cross_status == 404,
+        "revoked_token_denied_after_restart": revoked and revoked_status == restart_status == 401
+        and restart_allowed == 200,
+    }
+
+
 def rehearse(legacy_checkout):
     """Run against an operator-selected, trusted pre-guard source checkout."""
     legacy_checkout = Path(legacy_checkout).resolve()
@@ -78,6 +137,7 @@ def rehearse(legacy_checkout):
         checks["older_runtime_opens_restored_copy"] = _legacy(legacy_checkout, "verify", restored) == {
             "texts": ["corrected"], "history_length": 2, "other_count": 1,
         }
+        checks.update(_check_restored_access(restored, identifier))
         return {"checks": checks, "passed": all(checks.values())}
 
 
