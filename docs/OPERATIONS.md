@@ -125,3 +125,8 @@ The restored backup intentionally excludes post-upgrade writes. For a real
 rollback, stop writers, preserve the newer database separately, and reconcile
 post-backup writes before reopening traffic. Rehearse with your deployment's
 storage, embedding configuration and recovery targets.
+
+The rehearsal also opens the restored copy through a local HTTP server. It
+checks an authorized read, a denied cross-tenant read, and rejection of a
+revoked delegated token before and after restart. A fresh issuer starts
+without delegated tokens. This exercises process-local behavior.
