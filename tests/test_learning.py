@@ -1,3 +1,4 @@
+from contextlib import closing
 from pathlib import Path
 import sqlite3
 import tempfile
@@ -314,7 +315,7 @@ class RollbackTests(LedgerBase):
 
 class ErasureTests(LedgerBase):
     def counts(self):
-        with sqlite3.connect(self.path) as db:
+        with closing(sqlite3.connect(self.path)) as db, db:
             return {table: db.execute(f"SELECT COUNT(*) FROM {table}").fetchone()[0]
                     for table in ("learning_experiences", "learning_candidates",
                                   "learning_evidence", "learning_evaluations", "memories", "events", "requests")}
@@ -379,7 +380,7 @@ class MigrationTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "old.db"
             memory = Memory(path)
-            with sqlite3.connect(path) as db:  # the 0.4.0 schema, without principal columns
+            with closing(sqlite3.connect(path)) as db, db:  # the 0.4.0 schema, without principal columns
                 db.executescript("""
                     CREATE TABLE learning_experiences (
                         id TEXT PRIMARY KEY, scope TEXT NOT NULL, task TEXT NOT NULL,
