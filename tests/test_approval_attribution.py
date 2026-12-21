@@ -27,7 +27,8 @@ class ApprovalAttributionTests(unittest.TestCase):
         self.ledger.evaluate(self.candidate['id'],scope=self.scope,suite='local-fixture',evaluator='fixture',total=10,
                              baseline_passed=8,candidate_passed=9,safety_regressions=0,baseline_tokens=100,
                              candidate_tokens=100,baseline_latency_ms=10,candidate_latency_ms=10,heldout=True)
-        self.tokens=ScopedTokens(POLICIES)
+        self.now=1000
+        self.tokens=ScopedTokens(POLICIES,clock=lambda: self.now)
         self.server=make_server(self.memory,POLICIES,port=0,scoped_tokens=self.tokens)
         self.thread=threading.Thread(target=self.server.serve_forever,daemon=True);self.thread.start()
 
@@ -35,8 +36,12 @@ class ApprovalAttributionTests(unittest.TestCase):
         self.server.shutdown();self.server.server_close();self.thread.join();self.tmp.cleanup()
 
     def call(self,key=KEY,user='alice',**payload):
-        request=Request(f'http://127.0.0.1:{self.server.server_port}/v1/learning/promote',
-                        json.dumps({'scope':{'user':user},'identifier':self.candidate['id'],**payload}).encode(),
+        return self.request('/v1/learning/promote',key,user,
+                            {'identifier':self.candidate['id'],**payload})
+
+    def request(self,route,key,user,payload=None):
+        request=Request(f'http://127.0.0.1:{self.server.server_port}{route}',
+                        json.dumps({'scope':{'user':user},**(payload or {})}).encode(),
                         {'Authorization':'Bearer '+key,'Content-Type':'application/json'})
         try:
             with urlopen(request,timeout=5) as response:return response.status,json.load(response)
@@ -72,3 +77,31 @@ class ApprovalAttributionTests(unittest.TestCase):
         status,body=self.call(key=token)
         self.assertEqual(status,200)
         self.assertEqual(body['result']['approved_by'],'reviewer-alice')
+
+    def test_scoped_token_lifecycle_across_promotion_and_retrieval(self):
+        permissions=['memory:read','learning:approve']
+        list_route='/v1/memories/list'
+        reader=self.tokens.issue(KEY,user='alice',permissions=['memory:read'])
+        expired=self.tokens.issue(KEY,user='alice',permissions=permissions,ttl_seconds=5)
+        self.now+=5
+        revoked=self.tokens.issue(KEY,user='alice',permissions=permissions)
+        self.assertTrue(self.tokens.revoke(revoked))
+        active=self.tokens.issue(KEY,user='alice',permissions=permissions)
+
+        for token,user,status in [(expired,'alice',401),(revoked,'alice',401),(active,'bob',403)]:
+            with self.subTest(expected_status=status,user=user):
+                self.assertEqual(self.call(key=token,user=user)[0],status)
+                self.assertEqual(self.request(list_route,token,user)[0],status)
+        self.assertEqual(self.call(key=reader)[0],403)
+        self.assertEqual(self.ledger.get_candidate(self.candidate['id'],scope=self.scope)['status'],'evaluated')
+        self.assertEqual(self.memory.list(scope=self.scope),[])
+
+        status,promotion=self.call(key=active)
+        self.assertEqual(status,200)
+        lesson=promotion['result']
+        self.assertEqual(lesson['approved_by'],'reviewer-alice')
+        self.assertEqual(lesson['status'],'promoted')
+        status,result=self.request(list_route,reader,'alice')
+        self.assertEqual(status,200)
+        self.assertEqual([record['id'] for record in result['result']],[lesson['memory_id']])
+        self.assertEqual(result['result'][0]['text'],'Use the verified fix')
