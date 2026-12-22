@@ -26,3 +26,13 @@ Environment: Windows, Python 3.12.14. The initial socket tests were blocked by t
 This fixture uses direct lexical overlap. It is deliberately small and public. A perfect score establishes only that these regressions pass. It does not measure paraphrase recall, large-scale performance, extraction accuracy, token savings, or comparison with Mem0. Embedding unit tests use deterministic synthetic vectors, not a real semantic model.
 
 Before product claims, add consented domain data, negative and adversarial examples, temporal and contradictory facts, and an untouched test split. Fix acceptance criteria before tuning. Record provider/model/version, dataset version, repeated-run variance, failures, tokens, and cost. A lower token count is useful only if outcome quality and isolation remain acceptable.
+
+### Corrections and scope
+
+The same runner emits a separate `corrections` result for `corrections-v1.json`.
+It compares an empty result, the original stored answer, and the corrected
+answer under the same retrieval configuration. It also checks that probes in
+another user or tenant scope return no records. A correction or isolation
+failure fails the command. The prior state is earlier data on the same build.
+These public synthetic cases exercise retrieval without a downstream model and
+do not measure quality against a prior software release.
