@@ -9,12 +9,14 @@ import statistics
 import tempfile
 import time
 from cortexstate import Memory, Scope
+from evals import corrections
 
 
 def run():
     root = Path(__file__).resolve().parents[1]
     fixture_path = root / "evals/cases.json"
     fixture = json.loads(fixture_path.read_text())
+    correction_path = root / "evals/corrections-v1.json"
     cases, latencies = [], []
     with tempfile.TemporaryDirectory() as directory:
         memory = Memory(Path(directory) / "eval.db")
@@ -28,7 +30,10 @@ def run():
             actual = results[0]["metadata"]["fixture_key"] if results else None
             cases.append({**case, "actual": actual, "passed": actual == case["expected"]})
         isolated = memory.search("coffee", scope=Scope("another-tenant", "alice")) == []
-    source_files = sorted((root / "cortexstate").glob("*.py")) + [fixture_path, Path(__file__).resolve()]
+        correction_results = corrections.evaluate(memory, correction_path)
+    source_files = sorted((root / "cortexstate").glob("*.py")) + [
+        fixture_path, correction_path, Path(corrections.__file__).resolve(), Path(__file__).resolve(),
+    ]
     hashes = {p.relative_to(root).as_posix(): hashlib.sha256(p.read_bytes()).hexdigest() for p in source_files}
     return {"status": "measured", "evaluated_at_utc": datetime.now(timezone.utc).isoformat(),
             "python": platform.python_version(), "platform": platform.system(),
@@ -37,7 +42,7 @@ def run():
             "tenant_isolation_passed": isolated, "retrieval_p50_ms": statistics.median(latencies),
             "retrieval_max_ms": max(latencies), "model_calls": 0, "model_tokens": 0,
             "limitations": "Single run, tiny lexical fixture, no held-out data or model comparison; timing is machine-specific.",
-            "sha256": hashes}
+            "corrections": correction_results, "sha256": hashes}
 
 
 if __name__ == "__main__":
@@ -50,4 +55,7 @@ if __name__ == "__main__":
         json.dump(result, output, indent=2)
         output.write("\n")
     print(json.dumps({"passed": result["passed"], "total": result["total"], "tenant_isolation_passed": result["tenant_isolation_passed"]}))
-    raise SystemExit(0 if result["passed"] == result["total"] and result["tenant_isolation_passed"] else 1)
+    correction = result["corrections"]
+    print(json.dumps({"correction_cases_passed": correction["passed"], "total": correction["total"]}))
+    passed = result["passed"] == result["total"] and result["tenant_isolation_passed"]
+    raise SystemExit(0 if passed and correction["passed"] == correction["total"] else 1)

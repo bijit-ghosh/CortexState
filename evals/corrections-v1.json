@@ -1,0 +1,8 @@
+{
+  "version": "corrections-v1",
+  "cases": [
+    {"family":"contact preference","query":"preferred contact channel","original":"Preferred contact channel is email","corrected":"Preferred contact channel is phone"},
+    {"family":"delivery schedule","query":"scheduled parcel delivery","original":"Scheduled parcel delivery is Monday","corrected":"Scheduled parcel delivery is Friday"},
+    {"family":"project configuration","query":"project Python runtime","original":"Project Python runtime is 3.11","corrected":"Project Python runtime is 3.12"}
+  ]
+}
