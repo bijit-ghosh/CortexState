@@ -20,7 +20,7 @@ class PrincipalScopeTests(unittest.TestCase):
             'tenant': 'team', 'principal': 'alice-client',
             'allowed_users': ['alice'],
             'permissions': sorted(PERMISSIONS - {'learning:approve'}),
-        }}, port=0)
+        }}, port=0, require_user_scope=True)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
         self.thread.start()
         self.url = f'http://127.0.0.1:{self.server.server_port}'
@@ -73,3 +73,14 @@ class PrincipalScopeTests(unittest.TestCase):
             with self.subTest(users=str(users)[:50]), self.assertRaises(ValueError):
                 make_server(self.memory, {KEY: {'tenant': 'team', 'permissions': ['memory:read'],
                                               'allowed_users': users}}, port=0)
+
+    def test_strict_scope_rejects_unbounded_keys_before_binding(self):
+        scoped = dict(tenant="team", permissions=["memory:read"], allowed_users=["alice"])
+        for bad in ("team", dict(tenant="team", permissions=["memory:read"])):
+            with self.subTest(policy=type(bad)), self.assertRaisesRegex(ValueError, "allowed_users"):
+                make_server(self.memory, {KEY: scoped, "b"*40: bad}, port=0,
+                            require_explicit_permissions=False, require_user_scope=True)
+
+    def test_strict_scope_requires_boolean(self):
+        with self.assertRaisesRegex(ValueError, "require_user_scope"):
+            make_server(self.memory, {KEY: "team"}, port=0, require_user_scope="false")

@@ -20,7 +20,7 @@ from .authorization import PERMISSIONS, _credential_policy, authorize, Authorize
 
 def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
                 requests_per_minute=600, burst=60, require_explicit_permissions=True,
-                scoped_tokens=None, separate_duties=False):
+                scoped_tokens=None, separate_duties=False, require_user_scope=False):
     """Create the private HTTP adapter.
 
     ``credentials`` maps secrets to explicit
@@ -29,7 +29,8 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
     during a controlled migration. Provision secrets outside this process.
     Rate limits are process-local and apply per API key.
 
-    Keys without allowed_users confer access to every user in their tenant.
+    Set require_user_scope=True to reject keys without an allowlist at startup.
+    By default, keys without allowed_users confer access to every user in their tenant.
     An optional non-empty allowed_users list restricts all scoped operations.
     This API is for trusted backend services, not end-user clients.
     Explicit permission lists limit operations but do not replace end-user
@@ -43,12 +44,16 @@ def make_server(memory, credentials, host="127.0.0.1", port=8787, *, model=None,
         raise ValueError("burst must be an integer from 1 to 10000")
     if type(require_explicit_permissions) is not bool:
         raise ValueError("require_explicit_permissions must be a boolean")
+    if type(require_user_scope) is not bool:
+        raise ValueError("require_user_scope must be a boolean")
     normalized = {}
     for key, policy in credentials.items():
         string(key, "API key", 512)
         if len(key) < 32 or not key.isascii():
             raise ValueError("API keys must be ASCII and at least 32 characters")
         normalized[key] = _credential_policy(policy)
+        if require_user_scope and not normalized[key].get("allowed_users"):
+            raise ValueError("every key requires allowed_users when user scope is required")
     if require_explicit_permissions and any(policy["legacy"] for policy in normalized.values()):
         raise ValueError("explicit permission policies are required by this deployment")
     credentials = normalized

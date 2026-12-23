@@ -15,6 +15,8 @@ def main():
                        help="per-key request rate; add an edge rate limit for shared deployments")
     serve.add_argument("--burst", type=int, default=60,
                        help="per-key burst capacity")
+    serve.add_argument("--require-user-scope", action="store_true",
+                       help="reject any API key without an explicit allowed_users list")
     serve.add_argument("--allow-legacy-tenant-keys", action="store_true",
                        help="temporary migration only; allows tenant-wide access for each key")
     demo = sub.add_parser('demo', help='Start a disposable dashboard with sample memories')
@@ -63,6 +65,7 @@ def main():
         with make_server(memory, credentials, args.host, args.port, model=model,
                          requests_per_minute=args.requests_per_minute,
                          burst=args.burst,
+                         require_user_scope=args.require_user_scope,
                          require_explicit_permissions=not args.allow_legacy_tenant_keys) as server:
             print(f"CortexState listening on {args.host}:{server.server_port}", flush=True)
             try:

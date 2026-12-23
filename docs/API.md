@@ -96,6 +96,12 @@ The CLI supports local add, search, list, context, purge-expired, and serving. U
 
 ### Restrict a service principal to user scopes
 
+Use `serve --require-user-scope` or `make_server(..., require_user_scope=True)`
+to reject the entire configuration before listening if any key lacks a nonempty
+`allowed_users` list. This includes legacy tenant keys even in migration mode.
+Populate each key’s list before enabling this option. By default, tenant-wide
+service keys remain supported. The backend still authenticates the caller.
+
 Add an optional `allowed_users` list to a key policy:
 
 ```json
