@@ -7,6 +7,8 @@ import unittest
 from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 from cortexstate import Memory, Scope
+from cortexstate.learning import LearningLedger
+from cortexstate.recovery import _copy
 from cortexstate.server import make_server, PERMISSIONS
 
 KEY = 's' * 40
@@ -16,6 +18,9 @@ class PrincipalScopeTests(unittest.TestCase):
         self.tmp = tempfile.TemporaryDirectory()
         self.memory = Memory(Path(self.tmp.name) / 'memory.db')
         self.bob = self.memory.add('private bob fact', scope=Scope('team', 'bob'))
+        self.start_server()
+
+    def start_server(self):
         self.server = make_server(self.memory, {KEY: {
             'tenant': 'team', 'principal': 'alice-client',
             'allowed_users': ['alice'],
@@ -25,8 +30,11 @@ class PrincipalScopeTests(unittest.TestCase):
         self.thread.start()
         self.url = f'http://127.0.0.1:{self.server.server_port}'
 
-    def tearDown(self):
+    def stop_server(self):
         self.server.shutdown(); self.server.server_close(); self.thread.join()
+
+    def tearDown(self):
+        self.stop_server()
         self.tmp.cleanup()
 
     def call(self, route, user='alice', **payload):
@@ -34,6 +42,41 @@ class PrincipalScopeTests(unittest.TestCase):
         request = Request(self.url + route, json.dumps({'scope': scope, **payload}).encode(),
                           {'Authorization': 'Bearer ' + KEY, 'Content-Type': 'application/json'})
         return urlopen(request, timeout=5)
+
+    def test_strict_scope_after_snapshot_restore(self):
+        root = Path(self.tmp.name)
+        ledger = LearningLedger(self.memory)
+        for user in ('alice', 'bob'):
+            ledger.record(scope=Scope('team', user), task='restore', outcome='success',
+                          summary=f'{user} outcome', consent=True)
+        with self.call('/v1/memories/add', text='before snapshot') as response:
+            self.assertEqual(response.status, 200)
+        _copy(root / 'memory.db', root / 'backup.db')
+        with self.call('/v1/memories/add', text='after snapshot') as response:
+            self.assertEqual(response.status, 200)
+        self.stop_server()
+        _copy(root / 'backup.db', root / 'restored.db')
+        self.memory = Memory(root / 'restored.db')
+        self.start_server()
+
+        for route, allowed, forbidden in [
+            ('/v1/memories/list', 'before snapshot', 'private bob fact'),
+            ('/v1/learning/list', 'alice outcome', 'bob outcome'),
+        ]:
+            with self.subTest(route=route):
+                with self.call(route) as response:
+                    body = response.read().decode()
+                self.assertIn(allowed, body)
+                self.assertNotIn(forbidden, body)
+                self.assertNotIn('after snapshot', body)
+                with self.assertRaises(HTTPError) as denied:
+                    self.call(route, user='bob')
+                self.assertEqual(denied.exception.code, 403)
+        with self.assertRaises(HTTPError) as hidden:
+            self.call('/v1/memories/get', identifier=self.bob['id'])
+        self.assertEqual(hidden.exception.code, 404)
+        self.assertEqual(self.memory.get(self.bob['id'], scope=Scope('team', 'bob'))['text'],
+                         'private bob fact')
 
     def test_allowed_user_can_write_and_retrieve(self):
         with self.call('/v1/memories/add', text='alice fact') as response:
