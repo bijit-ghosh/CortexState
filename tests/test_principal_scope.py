@@ -20,10 +20,10 @@ class PrincipalScopeTests(unittest.TestCase):
         self.bob = self.memory.add('private bob fact', scope=Scope('team', 'bob'))
         self.start_server()
 
-    def start_server(self):
+    def start_server(self, users=('alice',)):
         self.server = make_server(self.memory, {KEY: {
             'tenant': 'team', 'principal': 'alice-client',
-            'allowed_users': ['alice'],
+            'allowed_users': list(users),
             'permissions': sorted(PERMISSIONS - {'learning:approve'}),
         }}, port=0, require_user_scope=True)
         self.thread = threading.Thread(target=self.server.serve_forever, daemon=True)
@@ -51,11 +51,19 @@ class PrincipalScopeTests(unittest.TestCase):
                           summary=f'{user} outcome', consent=True)
         with self.call('/v1/memories/add', text='before snapshot') as response:
             self.assertEqual(response.status, 200)
+        # This same key could read both users when the snapshot was taken.
+        self.stop_server()
+        self.start_server(('alice', 'bob'))
+        for route, marker in [('/v1/memories/list', 'private bob fact'),
+                              ('/v1/learning/list', 'bob outcome')]:
+            with self.call(route, user='bob') as response:
+                self.assertIn(marker, response.read().decode())
         _copy(root / 'memory.db', root / 'backup.db')
         with self.call('/v1/memories/add', text='after snapshot') as response:
             self.assertEqual(response.status, 200)
         self.stop_server()
         _copy(root / 'backup.db', root / 'restored.db')
+        # Apply the current, narrower policy independently of restored data.
         self.memory = Memory(root / 'restored.db')
         self.start_server()
 
