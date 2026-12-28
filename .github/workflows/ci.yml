@@ -37,6 +37,7 @@ jobs:
       - run: python -m pip wheel --no-deps --wheel-dir work/wheels .
       - run: npm pack --pack-destination ../../work
         working-directory: sdk/javascript
+      - run: python scripts/package_smoke.py
       - run: python -m examples.quickstart
       - run: python -m examples.support_workflow
       - run: python -m evals.run --out work/eval.json
