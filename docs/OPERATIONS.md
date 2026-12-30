@@ -95,7 +95,17 @@ python -m cortexstate.qualification \
 
 For a private CA, add `--ca-file /path/to/approved-ca-bundle.pem`. Certificate and hostname validation remain enabled. The probe rejects plaintext, credential-bearing URLs, query strings, fragments, and redirects. It makes four status checks: authorized statistics (200 with a statistics-shaped JSON result), denied user (403), forged tenant (400), and forbidden learning promotion (403). The promotion request omits required arguments so that an overprivileged key cannot promote a candidate. It does not write memories or output returned data, keys, URLs, or user identifiers. The JSON report contains check names, expected/observed statuses, and pass/fail; exit code 0 means these four checks passed, 1 means a check failed, and 2 means invalid configuration.
 
-Run only against an endpoint you are authorized to test. Preserve the source revision and gateway configuration version separately with the report. Local TLS fixture tests validate the probe, not your real gateway. A pass does not qualify SSO, key revocation, quotas, retention, load, or regulated production. End-user authentication and application authorization remain separate controls.
+Run only against an endpoint you are authorized to test. With neither revision flag the report retains schema 1. Keep the deployment record separately in that case.
+
+For a schema 2 report, append both flags to the command above.
+
+```bash
+--source-revision "$DEPLOYED_COMMIT" --gateway-config-sha256 "$GATEWAY_CONFIG_SHA256"
+```
+
+Use the deployed application's full 40-character lowercase Git SHA and the 64-character lowercase SHA-256 digest of the approved, non-secret gateway configuration artifact. Never pass credentials or raw configuration. Invalid or incomplete pairs exit with code 2 before network access. Both passing and failing reports record the pair under `operator_supplied`. These fields stay local. They identify the operator's intended deployment and cannot attest which version served a request. Compare them with the deployment inventory before accepting the report.
+
+Local TLS fixture tests validate the probe, not your real gateway. A pass does not qualify SSO, key revocation, quotas, retention, load, or regulated production. End-user authentication and application authorization remain separate controls.
 
 ## Synthetic restore validation
 

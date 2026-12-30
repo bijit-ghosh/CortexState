@@ -51,6 +51,8 @@ class QualificationTLS(unittest.TestCase):
     def test_explicit_ca_and_restricted_key_pass_four_checks(self):
         report=probe(self.url,KEY,'alice','bob',ca_file=str(self.cert))
         self.assertTrue(report['passed'])
+        self.assertEqual(report['schema_version'], 1)
+        self.assertNotIn('operator_supplied', report)
         self.assertEqual([x['observed_status'] for x in report['checks']],[200,403,400,403])
         encoded=json.dumps(report)
         for secret in [KEY,self.url,'alice','bob']:self.assertNotIn(secret,encoded)
@@ -59,6 +61,21 @@ class QualificationTLS(unittest.TestCase):
         report=probe(self.url,KEY,'alice','bob')
         self.assertFalse(report['passed'])
         self.assertTrue(all(x.get('error')=='connection_or_tls_error' for x in report['checks']))
+
+    def test_revision_pair_cli_preserves_checks(self):
+        output = io.StringIO()
+        with patch.dict(os.environ, {'CORTEXSTATE_API_KEY': KEY}), contextlib.redirect_stdout(output):
+            code = main(['--url', self.url, '--allowed-user', 'alice', '--denied-user', 'bob',
+                         '--ca-file', str(self.cert), '--source-revision', 'a' * 40,
+                         '--gateway-config-sha256', 'b' * 64])
+        self.assertEqual(code, 0)
+        report = json.loads(output.getvalue())
+        self.assertEqual(report['schema_version'], 2)
+        self.assertEqual(report['operator_supplied'], {
+            'source_revision': 'a' * 40, 'gateway_config_sha256': 'b' * 64})
+        self.assertEqual([c['observed_status'] for c in report['checks']], [200, 403, 400, 403])
+        for secret in (KEY, 'alice', 'bob', self.url):
+            self.assertNotIn(secret, output.getvalue())
 
     def test_wrong_key_fails_and_cli_reports_failure_without_secrets(self):
         output=io.StringIO()
@@ -98,6 +115,28 @@ class QualificationTLS(unittest.TestCase):
         finally:server.shutdown();server.server_close();thread.join()
 
 class QualificationConfiguration(unittest.TestCase):
+    def test_bad_evidence_stops_before_network(self):
+        sha, digest = 'a' * 40, 'b' * 64
+        for source, config in [(None, digest), (sha, None), ('', ''), ('short', digest),
+                               (sha, 'x' * 64), (sha, digest + '\n'), (sha, sha),
+                               ('alice', digest), (sha, 'bob')]:
+            with self.subTest(source=source, config=config), patch('cortexstate.qualification.build_opener') as network:
+                with self.assertRaises(ValueError):
+                    probe('https://example.invalid', KEY, 'alice', 'bob',
+                          source_revision=source, gateway_config_sha256=config)
+                network.assert_not_called()
+
+    def test_hex_key_cannot_be_reported_as_revision(self):
+        err = io.StringIO()
+        with patch.dict(os.environ, {'CORTEXSTATE_API_KEY': 'c' * 40}), contextlib.redirect_stderr(err):
+            with self.assertRaises(SystemExit) as exit_info:
+                main(['--url', 'https://example.invalid', '--allowed-user', 'alice',
+                      '--denied-user', 'bob', '--source-revision', 'c' * 40,
+                      '--gateway-config-sha256', 'b' * 64])
+        self.assertEqual(exit_info.exception.code, 2)
+        self.assertNotIn('c' * 40, err.getvalue())
+
+
     def test_insecure_or_credential_bearing_urls_are_rejected_before_request(self):
         for url in ['http://localhost','https://user:pass@host','https://host/?token=x','https://host/#x','https://host:notaport']:
             with self.subTest(url=url),self.assertRaises(ValueError):probe(url,KEY,'alice','bob')
