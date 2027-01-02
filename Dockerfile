@@ -5,4 +5,4 @@ COPY cortexstate ./cortexstate
 RUN pip install --no-cache-dir . && useradd --uid 10001 --create-home cortexstate && mkdir /data && chown cortexstate /data
 USER cortexstate
 EXPOSE 8787
-CMD ["cortexstate", "--db", "/data/cortexstate.db", "serve", "--host", "0.0.0.0"]
+CMD ["cortexstate", "--db", "/data/cortexstate.db", "serve", "--host", "0.0.0.0", "--require-user-scope"]

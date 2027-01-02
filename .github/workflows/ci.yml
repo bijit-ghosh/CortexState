@@ -49,3 +49,10 @@ jobs:
             work/wheels/*
             work/rust-wheel/*
             work/*.tgz
+  container-scope:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t cortexstate:scope .
+      - run: python3 scripts/container_scope.py cortexstate:scope

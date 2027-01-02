@@ -4,10 +4,12 @@ Memory endpoints use `POST /v1/memories/{operation}` and outcome-learning endpoi
 
 ## Authentication and authorization
 
+The default Docker command requires an explicit, nonempty `allowed_users` list on every key. Before upgrading, inventory tenant-wide keys, issue scoped replacements and verify each intended user. Startup fails if any list is missing. Direct CLI deployments must pass `--require-user-scope` to enforce the same rule.
+
 `CORTEXSTATE_KEYS` is a JSON object whose values must specify a tenant, audit principal label, and non-empty permission list. For example:
 
 ```json
-{"<secret>": {"tenant": "team-a", "principal": "memory-api", "permissions": ["memory:read", "memory:write"]}}
+{"<secret>": {"tenant": "team-a", "principal": "memory-api", "allowed_users": ["alice"], "permissions": ["memory:read", "memory:write"]}}
 ```
 
 The service rejects legacy `secret -> tenant` mappings by default. The CLI offers `--allow-legacy-tenant-keys` only as a temporary migration option; legacy keys receive every permission. Permission names are `memory:read`, `memory:write`, `memory:delete`, `memory:purge`, `learning:read`, `learning:record`, `learning:propose`, `learning:evaluate`, `learning:approve`, `learning:rollback`, `learning:delete`, and `model:invoke`. `principal` is a log label, not an authenticated user identity. Without an `allowed_users` list, authorized operations span every user scope in the assigned tenant. With the list, every scoped operation requires exact user membership. A trusted backend must still authenticate the end user and enforce application access before calling CortexState.
